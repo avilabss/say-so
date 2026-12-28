@@ -21,6 +21,11 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
         fs::read_to_string(&self.file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
+    /// For a no that can't be written down, such as on a full disk: then the person is asked again, but no old yes is left.
+    pub fn forget(&self) {
+        let _ = fs::remove_file(&self.file);
+    }
+
     /// Fails if it can't be written, such as on a full disk.
     pub fn change<R>(&self, change: impl FnOnce(&mut T) -> R) -> io::Result<R> {
         let _alone = lock(self.file.with_extension("lock"))?;

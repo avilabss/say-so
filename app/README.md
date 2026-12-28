@@ -22,7 +22,8 @@ let app = App { server: "https://reports.example.org".into(), name: "example".in
 let say_so = SaySo::start(app, folder, Arc::new(Linux::new()));
 ```
 
-`folder` is one of the app's own, for its settings and used by nothing else. The panic hook and the signal handlers that were there before still run.
+`folder` is one of the app's own, for its settings and used by nothing else. The panic hook and the signal handlers that were there before still run. A library that
+recovers from signals by itself has to be started later, so that it sees them first.
 
 ## Android
 
@@ -41,13 +42,14 @@ Add [`android/`](android) to the app's Kotlin sources, and call it in `Applicati
 saySo = startSaySo(this, server = "https://reports.example.org", name = "example")
 ```
 
-It uses `setProcessStateSummary`, so nothing else in the app can.
+It uses `setProcessStateSummary`, so nothing else in the app can. If the app has set a default `java.net.CookieHandler` that keeps cookies for
+this server's address, nothing is sent, as Android would send those along.
 
 ## Builds
 
 - **`panic = "abort"`** in the release profile. Otherwise a panic that something catches is reported although the app went on.
 - **Keep the symbols** of each release: `debug = "line-tables-only"` and no `strip` in Cargo's profile, then keep the file and strip the copy that
-  is shipped. Android's Gradle plugin strips by itself.
+  is shipped. Android's Gradle plugin strips by itself. `llvm-symbolizer` finds the lines; GNU's `addr2line` misses them in some builds.
 - **An ID in each library:** for Android, `-C link-arg=-Wl,--build-id=sha1`, see [`.cargo/config.toml`](.cargo/config.toml). Linux has it already.
 - **R8:** `-keepattributes LineNumberTable,SourceFile`, and keep `mapping.txt` of each release.
 - **Announce** the version and its features to the server before the release is out: [deploy/README.md](../deploy/README.md).

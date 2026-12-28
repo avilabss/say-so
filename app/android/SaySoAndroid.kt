@@ -6,7 +6,10 @@ import android.content.Context
 import android.os.Build
 import android.os.Build.VERSION.SDK_INT
 import java.io.IOException
+import java.io.InputStream
+import java.net.CookieHandler
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 /** Call it in Application.onCreate. The version is that of the installed package. */
@@ -17,7 +20,11 @@ fun startSaySo(context: Context, server: String, name: String): SaySo {
     val saySo = SaySo.start(app, context.filesDir.resolve("say-so").path, AndroidPlatform(context))
     if (SDK_INT >= Build.VERSION_CODES.R) {
         // Android keeps it with its record of how the app ended, where it would otherwise not say which version that was
-        context.getSystemService(ActivityManager::class.java).setProcessStateSummary(saySo.origin())
+        try {
+            context.getSystemService(ActivityManager::class.java).setProcessStateSummary(saySo.origin())
+        } catch (_: RuntimeException) {
+            // Android refuses it when an app starts too often in a short time. A crash of this run then goes unreported
+        }
     }
     noteExceptions(saySo)
     return saySo
@@ -40,6 +47,10 @@ private fun noteExceptions(saySo: SaySo) {
     }
 }
 
+/** Milliseconds, for connecting and for an answer. Long enough for a bad mobile connection, and nobody waits for it. */
+private const val TIMEOUT = 15_000
+
+/** Called from Rust, where an exception that comes out of here would end the app. */
 private class AndroidPlatform(private val context: Context) : Platform {
     override fun device() = Device(
         system = "android",
@@ -51,11 +62,17 @@ private class AndroidPlatform(private val context: Context) : Platform {
     )
 
     override fun post(url: String, body: ByteArray): Posted {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
+        var isConnected = false
+        var connection: HttpURLConnection? = null
+        return try {
+            // It adds what the app itself keeps for this address, and offers no way to leave that out
+            val cookies = CookieHandler.getDefault()?.get(URI(url), emptyMap())
+            if (!cookies.isNullOrEmpty()) return Posted.NotSent
+
+            connection = URL(url).openConnection() as HttpURLConnection
             connection.requestMethod = "POST"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 15_000
+            connection.connectTimeout = TIMEOUT
+            connection.readTimeout = TIMEOUT
             connection.instanceFollowRedirects = false
             connection.doOutput = true
             // Otherwise Android may send it a second time without telling
@@ -64,30 +81,42 @@ private class AndroidPlatform(private val context: Context) : Platform {
             // Its own one names the phone's model and build
             connection.setRequestProperty("User-Agent", "say-so")
             connection.setRequestProperty("Connection", "close")
-            try {
-                connection.connect()
-            } catch (_: IOException) {
-                return Posted.NotSent
-            } catch (_: SecurityException) {
-                return Posted.NotSent // Some systems let people take away an app's network permission
-            }
-            return try {
-                connection.outputStream.use { it.write(body) }
-                val status = connection.responseCode
-                val answer = if (status < 400) connection.inputStream else connection.errorStream
-                Posted.Answered(status.toUShort(), answer?.use { it.readBytes() } ?: ByteArray(0))
-            } catch (_: IOException) {
-                Posted.NoAnswer
-            }
+            connection.connect()
+            isConnected = true
+            connection.outputStream.use { it.write(body) }
+            val status = connection.responseCode
+            val answer = if (status < 400) connection.inputStream else connection.errorStream
+            Posted.Answered(status.toUShort(), answer?.use { it.start() } ?: ByteArray(0))
+        } catch (_: IOException) {
+            if (isConnected) Posted.NoAnswer else Posted.NotSent
+        } catch (_: RuntimeException) {
+            // Such as a SecurityException, where people can take away an app's network permission
+            if (isConnected) Posted.NoAnswer else Posted.NotSent
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
         }
+    }
+
+    /** At most 1 KB. The server's longest answer has 25 bytes. */
+    private fun InputStream.start(): ByteArray {
+        val bytes = ByteArray(1024)
+        var size = 0
+        while (size < bytes.size) {
+            val more = read(bytes, size, bytes.size - size)
+            if (more < 0) break
+            size += more
+        }
+        return bytes.copyOf(size)
     }
 
     override fun crashes(after: Long): List<SystemCrash> {
         if (SDK_INT < Build.VERSION_CODES.R) return emptyList()
-        val manager = context.getSystemService(ActivityManager::class.java)
-        return manager.getHistoricalProcessExitReasons(null, 0, 0).mapNotNull { exit ->
+        val exits = try {
+            context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 0)
+        } catch (_: RuntimeException) {
+            return emptyList() // Android itself is ending
+        }
+        return exits.mapNotNull { exit ->
             val hang = exit.reason == ApplicationExitInfo.REASON_ANR
             if (exit.timestamp <= after || !hang && exit.reason != ApplicationExitInfo.REASON_CRASH_NATIVE) return@mapNotNull null
             val record = try {

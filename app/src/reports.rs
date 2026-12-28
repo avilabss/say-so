@@ -98,7 +98,7 @@ impl Reports {
 
     /// What is to be sent now.
     pub fn due(&mut self, now: i64) -> Vec<Message> {
-        self.waiting.retain(|waiting| day_from(&waiting.message.day).is_some_and(|day| day_of(now) - day <= DAYS_KEPT));
+        self.waiting.retain(|waiting| day_from(&waiting.message.day).is_some_and(|day| day_of(now) - day < DAYS_KEPT));
         if is_within(self.tried_at, HOUR, now) || is_within(self.stopped_at, THIRTY_DAYS, now) {
             return vec![];
         }
@@ -110,6 +110,11 @@ impl Reports {
             self.tried_at = Some(now);
         }
         due
+    }
+
+    /// Whether the person still wants it, asked right before it goes out.
+    pub fn may_send(&self, id: &str) -> bool {
+        self.waiting.iter().any(|waiting| waiting.approved && waiting.message.id == id)
     }
 
     pub fn answered(&mut self, id: &str, now: i64, answer: &Answer) {
@@ -126,7 +131,8 @@ mod tests {
     use super::*;
     use crate::messages::tests::sample;
 
-    const NOW: i64 = 1_798_460_000; // The day after the samples
+    /// Noon on 2026-12-28, the day after the samples
+    const NOW: i64 = 20_815 * 24 * HOUR + 12 * HOUR;
 
     fn crash(id: &str, kind: &str) -> Message {
         let sample: Message = serde_json::from_value(sample("report/accepted/android-fault")).unwrap();
@@ -186,8 +192,8 @@ mod tests {
             reports.add(crash(id, kind));
             reports.approve(id, None);
         }
-        assert_eq!(ids(reports.due(NOW + 29 * 24 * HOUR)), ["b", "c", "d"]);
-        assert!(reports.due(NOW + 30 * 24 * HOUR).is_empty());
+        assert_eq!(ids(reports.due(NOW + 28 * 24 * HOUR)), ["b", "c", "d"]);
+        assert!(reports.due(NOW + 29 * 24 * HOUR).is_empty());
         assert!(reports.waiting.is_empty());
     }
 

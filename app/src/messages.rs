@@ -104,6 +104,8 @@ impl Crash {
     pub fn module(&mut self, id: &str, path: &str) -> Option<usize> {
         // Only the file's name: its folder can hold a person's. In "base.apk!libcore.so" it is the part after the mark
         let name = cut(path.rsplit(['/', '\\', '!']).next().unwrap_or_default(), 128);
+        // Android's names for memory without a file hold an address
+        let name = if name.starts_with(['<', '[']) { String::new() } else { name };
         let id =
             Some(id.to_ascii_lowercase()).filter(|id| (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()));
         let module = Module { id, name: if name.is_empty() { "unknown".into() } else { name } };
@@ -211,6 +213,7 @@ pub mod tests {
         assert_eq!(crash.module("AB12", "/home/someone/base.apk!libcore.so"), Some(0));
         assert_eq!(crash.module("ab12", "/elsewhere/libcore.so"), Some(0));
         assert_eq!(crash.module("no id", ""), Some(1));
+        assert_eq!(crash.module("no id", "<anonymous:7f12345000>"), Some(1));
         assert_eq!(crash.modules[1], Module { id: None, name: "unknown".into() });
     }
 

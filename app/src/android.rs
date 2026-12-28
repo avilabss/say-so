@@ -19,8 +19,9 @@ pub fn native_crash(record: &[u8]) -> Option<Crash> {
         let frame = frame.bytes()?;
         let (id, file) = (text(frame, 8).unwrap_or_default(), text(frame, 6).unwrap_or_default());
         let function = text(frame, 4).unwrap_or_default();
-        // Kotlin's functions have no build ID to look them up with, but a name
-        let module = if id.is_empty() && !function.is_empty() || file.is_empty() { None } else { crash.module(id, file) };
+        // Only a file of code has a build ID. Without one, Android puts plain addresses in place of the file's name and the
+        // offset, or it is one of Kotlin's functions, which have a name
+        let module = if id.is_empty() { None } else { crash.module(id, file) };
         stack.push(match module {
             Some(module) => Place::code(module, number(frame, 1).unwrap_or(0)),
             None => Place::named(function, None),
@@ -151,7 +152,9 @@ mod tests {
                 &[
                     frame(130764, "core::go", "/data/app/~~x==/base.apk!libcore.so", "D29B"),
                     frame(5, "a.b.c", "/data/app/~~x==/oat/arm64/base.odex", ""),
-                    frame(9, "", "", ""),
+                    frame(0x7f12345678, "", "<unknown>", ""),
+                    frame(9, "", "<anonymous:7f12345000>", ""),
+                    frame(9, "", "/storage/emulated/0/private.pdf", ""),
                 ],
             ),
         ]
@@ -161,7 +164,10 @@ mod tests {
             source: "android-exit-info",
             kind: "fault",
             modules: vec![Module { id: Some("d29b".into()), name: "libcore.so".into() }],
-            errors: vec![Mistake { kind: "SIGSEGV".into(), stack: vec![Place::code(0, 130764), named("a.b.c"), named("")] }],
+            errors: vec![Mistake {
+                kind: "SIGSEGV".into(),
+                stack: vec![Place::code(0, 130764), named("a.b.c"), named(""), named(""), named("")],
+            }],
         };
         assert_eq!(native_crash(&record), Some(expected));
         for end in 0..record.len() {

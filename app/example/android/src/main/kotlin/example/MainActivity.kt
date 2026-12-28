@@ -60,7 +60,7 @@ class MainActivity : Activity() {
             button("Report a problem") { askForProblem() }
         }
         page.section("Crash") {
-            for (how in listOf("panic", "fault", "abort", "overflow")) button(how) { crash(how) }
+            for (how in listOf("panic", "fault", "nowhere", "abort", "overflow")) button(how) { crash(how) }
             button("exception") { opens("/a/private/name.pdf") }
             button("hang") { SystemClock.sleep(60_000) }
         }

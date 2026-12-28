@@ -64,8 +64,12 @@ pub enum Answer {
 }
 
 impl Counting {
+    /// Saying the same again changes nothing. A no forgets all use at once, but not whether a message may have arrived.
     pub fn allow(&mut self, yes: bool) {
-        *self = Counting { allowed: Some(yes), started_before: true, counted: self.counted, ..Default::default() };
+        self.allowed = Some(yes);
+        if !yes {
+            (self.today, self.before) = (None, None);
+        }
     }
 
     /// The app is in use on this day.
@@ -139,17 +143,19 @@ impl Counting {
         Some(message)
     }
 
-    /// Before a message goes out. Should the app end before the answer, the next message says that this one may have arrived.
-    pub fn sending(&mut self, now: i64) {
-        self.tried_at = Some(now);
-        self.again = true;
+    /// Before each message goes out, and only if this is true. Should the app end before the answer, the next message says that
+    /// this one may have arrived.
+    pub fn sending(&mut self, now: i64) -> bool {
+        let still = self.allowed == Some(true); // It may have been taken back since the last one
+        if still {
+            self.tried_at = Some(now);
+            self.again = true;
+        }
+        still
     }
 
     /// `asked` is what the state was when the message was made.
     pub fn answered(&mut self, asked: &Counting, day: Day, now: i64, answer: &Answer) {
-        if self.allowed != Some(true) {
-            return; // Taken back while the message was out
-        }
         self.again = asked.again;
         match answer {
             Answer::Done { counted } => {
@@ -289,8 +295,10 @@ mod tests {
             assert_eq!(phone.open_at(noon + HOUR, answer).unwrap()["again"], true);
         }
         assert_eq!(phone.open("2026-12-28", YES).unwrap().get("again"), None);
-        // The app ended before the answer
+        // The app ended before the answer, and the person said no and yes since
         phone.counting.sending(at("2026-12-29"));
+        phone.counting.allow(false);
+        phone.counting.allow(true);
         assert_eq!(phone.open("2026-12-30", YES).unwrap()["again"], true);
     }
 
@@ -326,9 +334,10 @@ mod tests {
         phone.open("2026-12-28", YES);
         let asked = phone.counting.clone();
         phone.counting.allow(false);
-        phone.counting.answered(&asked, 0, 0, &YES); // Its answer comes after the no
-        let kept = Counting { allowed: Some(false), started_before: true, counted: day_from("2026-12-28"), ..Default::default() };
-        assert_eq!(phone.counting, kept);
+        assert!(!phone.counting.sending(at("2026-12-28")));
+        assert_eq!((&phone.counting.today, &phone.counting.before), (&None, &None));
+        phone.counting.answered(&asked, day_from("2026-12-28").unwrap(), at("2026-12-28"), &YES); // It was out already
+        assert!(phone.open("2026-12-29", YES).is_none());
         phone.counting.allow(true);
         assert_eq!(phone.open("2026-12-29", YES).unwrap()["first"], json!([]), "not new, after a no and a yes");
     }

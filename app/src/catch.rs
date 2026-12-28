@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, panic, process, slice};
 
-/// 64 modules at up to 200 bytes and 128 places at up to 25
+/// 64 modules at up to 197 bytes, 128 places at up to 25 and the first lines at up to 160 make 16 KB, so nothing is ever cut
 const SIZE: usize = 20 << 10;
 
 #[cfg(target_pointer_width = "64")]
@@ -89,8 +89,7 @@ fn note(what: &str, failed: Option<Failed>) {
         note.write(ready, what);
         if note.modules[0] == 0 {
             // A call to a place without code, where there is no way back to look for. Only the last step can be told
-            // SAFETY: the call that led here has just stored it
-            note.places[..2].copy_from_slice(&[failed.at, unsafe { failed.caller.read() }]);
+            note.places[..2].copy_from_slice(&[failed.at, look_at(failed.caller)]);
             note.count = 2;
             return note.write(ready, what);
         }
@@ -101,6 +100,16 @@ fn note(what: &str, failed: Option<Failed>) {
     if note.count > 0 {
         note.write(ready, what);
     }
+}
+
+/// What is in memory there, or 0. Asks the system to copy it, as a damaged pointer would end the process.
+fn look_at(place: *const u64) -> u64 {
+    let mut found = 0_u64;
+    let to = libc::iovec { iov_base: (&raw mut found).cast(), iov_len: 8 };
+    let from = libc::iovec { iov_base: place.cast_mut().cast(), iov_len: 8 };
+    // SAFETY: writes into `found` only, and fails if it can't read `place`
+    unsafe { libc::process_vm_readv(libc::getpid(), &to, 1, &from, 1, 0) };
+    found
 }
 
 impl Note {
@@ -176,11 +185,11 @@ impl Modules<'_> {
         }
         this.found += 1;
         let _ = this.note.write_str("m ");
-        for (start, size) in headers.iter().filter(|header| header.p_type == libc::PT_NOTE).map(part) {
-            // SAFETY: the loader has mapped it
-            for byte in build_id(unsafe { slice::from_raw_parts(start as *const u8, size as usize) }) {
-                let _ = write!(this.note, "{byte:02x}");
-            }
+        let notes = headers.iter().filter(|header| header.p_type == libc::PT_NOTE).map(part);
+        // SAFETY: the loader has mapped them
+        let mut ids = notes.map(|(start, size)| build_id(unsafe { slice::from_raw_parts(start as *const u8, size as usize) }));
+        for byte in ids.find(|id| !id.is_empty()).unwrap_or_default() {
+            let _ = write!(this.note, "{byte:02x}");
         }
         // SAFETY: a text that ends in a zero, or nothing
         let path = if info.dlpi_name.is_null() { c"" } else { unsafe { CStr::from_ptr(info.dlpi_name) } };
@@ -191,7 +200,8 @@ impl Modules<'_> {
     }
 }
 
-/// Of the notes in an ELF file: each is three numbers (length of the name, length of the content, type), name and content.
+/// Of the notes in an ELF file: each is three numbers (length of the name, length of the content, type), name and content. All are
+/// aligned to 4 bytes; those aligned to 8 have contents of that size, which comes to the same.
 fn build_id(mut notes: &[u8]) -> &[u8] {
     const GNU_BUILD_ID: usize = 3;
     let number = |notes: &[u8], i: usize| {
@@ -200,7 +210,7 @@ fn build_id(mut notes: &[u8]) -> &[u8] {
     while let (Some(name), Some(size), Some(kind)) = (number(notes, 0), number(notes, 4), number(notes, 8)) {
         let start = 12 + name.next_multiple_of(4);
         if kind == GNU_BUILD_ID && notes.get(12..16) == Some(b"GNU\0") {
-            return notes.get(start..start + size.min(32)).unwrap_or_default();
+            return notes.get(start..start + size.min(32)).unwrap_or_default(); // A report takes 32 bytes, usual are 20
         }
         notes = notes.get(start + size.next_multiple_of(4)..).unwrap_or_default();
     }
@@ -245,10 +255,14 @@ mod signals {
         let Some(which) = CAUGHT.iter().position(|(known, _)| *known == signal) else { return };
         // SAFETY: the system passes both, and the calls are allowed in a signal
         unsafe {
-            // Should noting it get stuck, the app still ends
-            libc::signal(libc::SIGALRM, libc::SIG_DFL);
-            libc::alarm(3);
+            // The unwinder and the loader's list of files may wait for a lock that the failed code holds. Then the alarm ends the app,
+            // after some hundred times as long as this takes
+            let mut others: libc::sigaction = zeroed();
+            libc::sigaction(libc::SIGALRM, &zeroed(), &mut others);
+            let their_alarm = libc::alarm(3);
             note(CAUGHT[which].1, failed(context));
+            libc::alarm(their_alarm);
+            libc::sigaction(libc::SIGALRM, &others, null_mut());
             // Then all goes on as if this had never been here: with the handler from before, or the end of the process
             if let Some(before) = BEFORE.get() {
                 libc::sigaction(signal, &before[which], null_mut());
