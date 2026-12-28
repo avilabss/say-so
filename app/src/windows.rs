@@ -140,7 +140,9 @@ impl Drop for Event {
 
 unsafe fn logged_crashes(after: i64) -> Option<Vec<SystemCrash>> {
     let is_open = |handle: EVT_HANDLE| (handle != 0).then_some(Event(handle));
-    let age = (crate::now() * 1000 - after).max(0);
+    // A minute more than needed, as `now` leaves out parts of a second and Windows compares while it reads. `collect` knows
+    // exactly which ones are new
+    let age = (crate::now() * 1000 - after).max(0) + 60_000;
     // SAFETY: see above
     unsafe {
         let log = wide("Application");

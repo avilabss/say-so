@@ -31,7 +31,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if let Some(report) = say_so.crash_to_ask_about() {
         println!("The app stopped unexpectedly last time. This report says where:");
-        ask_to_send(&say_so, &report, "Send it? yes, no, or yes and a sentence")?;
+        println!("{}", report.text);
+        let answer = ask("Send it? yes, no, or yes and a sentence")?;
+        match answer.split_once(' ').unwrap_or((&answer, "")) {
+            ("yes", note) => send(&say_so, &report, Some(note.into())),
+            _ => say_so.discard_report(&report.id),
+        }
     }
     say_so.clone().came_to_front();
 
@@ -53,7 +58,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("reports", "never") => tell_if_lost(say_so.set_reporting(Reporting::Never)),
             ("problem", text) => {
                 if let Some(report) = say_so.describe_problem(text) {
-                    ask_to_send(&say_so, &report, "Send this? yes or no")?;
+                    println!("{}", report.text);
+                    match ask("Send this? yes or no")?.as_str() {
+                        "yes" => send(&say_so, &report, None),
+                        _ => say_so.discard_report(&report.id),
+                    }
                 }
             }
             ("quit", _) => return Ok(()),
@@ -62,16 +71,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn ask_to_send(say_so: &Arc<SaySo>, report: &Report, question: &str) -> io::Result<()> {
-    println!("{}", report.text);
-    match ask(question)?.strip_prefix("yes") {
-        Some(note) => {
-            say_so.clone().send_report(&report.id, Some(note.into()));
-            println!("Sent. To have it deleted, tell us its number: {}", report.id);
-        }
-        None => say_so.discard_report(&report.id),
-    }
-    Ok(())
+fn send(say_so: &Arc<SaySo>, report: &Report, note: Option<String>) {
+    say_so.clone().send_report(&report.id, note);
+    println!("Sent. To have it deleted, tell us its number: {}", report.id);
 }
 
 fn tell_if_lost(is_kept: bool) {

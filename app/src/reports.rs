@@ -82,24 +82,16 @@ impl Reports {
         self.waiting.drain(..self.waiting.len().saturating_sub(MOST_WAITING));
     }
 
-    /// A problem that the person described takes the place of an earlier draft of theirs.
-    pub fn draft(&mut self, message: Message) {
-        self.drop_drafts();
-        self.waiting.push(Waiting { approved: false, message });
-    }
-
-    pub fn drop_drafts(&mut self) {
-        self.waiting.retain(|waiting| waiting.approved || waiting.message.kind != "problem");
+    /// A problem that the person described, and has said yes to. Goes out at once.
+    pub fn add_problem(&mut self, message: Message) {
+        self.waiting.push(Waiting { approved: true, message });
+        self.tried_at = None;
     }
 
     /// The newest crash that the person has to decide about.
     pub fn undecided(&self) -> Option<&Message> {
         let asks = self.reporting == Reporting::Ask;
-        self.waiting
-            .iter()
-            .rev()
-            .find(|waiting| asks && !waiting.approved && waiting.message.kind != "problem")
-            .map(|waiting| &waiting.message)
+        self.waiting.iter().rev().find(|waiting| asks && !waiting.approved).map(|waiting| &waiting.message)
     }
 
     /// Goes out at once, also if another one was just tried.
@@ -136,7 +128,7 @@ impl Reports {
             return vec![];
         }
         for waiting in &mut self.waiting {
-            waiting.approved |= self.reporting == Reporting::Always && waiting.message.kind != "problem";
+            waiting.approved |= self.reporting == Reporting::Always;
         }
         let due: Vec<_> = self.waiting.iter().filter(|waiting| waiting.approved).map(|waiting| waiting.message.clone()).collect();
         if !due.is_empty() {
@@ -236,19 +228,6 @@ mod tests {
         assert_eq!(ids(reports.due(NOW + 28 * 24 * HOUR)), ["b", "c", "d"]);
         assert!(reports.due(NOW + 29 * 24 * HOUR).is_empty());
         assert!(reports.waiting.is_empty());
-    }
-
-    #[test]
-    fn a_draft_is_never_mistaken_for_a_crash() {
-        let mut reports = Reports { reporting: Reporting::Always, ..Default::default() };
-        reports.draft(crash("a", "problem"));
-        reports.draft(crash("b", "problem"));
-        assert_eq!((reports.waiting.len(), reports.due(NOW).len(), reports.undecided()), (1, 0, None));
-        reports.waiting[0].message.set_note("It is stuck");
-        reports.approve("b", Some(""));
-        reports.drop_drafts();
-        let due = reports.due(NOW);
-        assert_eq!((due[0].id.as_str(), due[0].note.as_deref()), ("b", Some("It is stuck")), "no more to say, but not less");
     }
 
     #[test]

@@ -33,7 +33,7 @@ use reports::Reports;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
@@ -177,6 +177,9 @@ pub struct SaySo {
     folder: PathBuf,
     counting: Kept<Counting>,
     reports: Kept<Reports>,
+    /// Problems that the person described and hasn't agreed to send. Not in a file, where another window of the app, or the
+    /// next start, would find them
+    drafts: Mutex<Vec<Message>>,
     collected: Once,
     /// Whether the last two starts ended within seconds
     in_trouble: bool,
@@ -230,6 +233,7 @@ impl SaySo {
             folder,
             counting,
             reports,
+            drafts: Mutex::default(),
             collected: Once::new(),
             in_trouble: short_starts >= 2,
             started_before,
@@ -334,11 +338,19 @@ impl SaySo {
 
     /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`].
     pub fn send_report(self: Arc<Self>, id: &str, note: Option<String>) {
-        let _ = self.reports.change(|reports| reports.approve(id, note.as_deref()));
+        let draft = self.take_draft(id);
+        let _ = self.reports.change(|reports| match draft {
+            Some(mut draft) => {
+                draft.set_note(note.as_deref().unwrap_or_default());
+                reports.add_problem(draft);
+            }
+            None => reports.approve(id, note.as_deref()),
+        });
         aside(move || self.send_reports());
     }
 
     pub fn discard_report(&self, id: &str) {
+        self.take_draft(id);
         let _ = self.reports.change(|reports| reports.discard(id));
     }
 
@@ -350,7 +362,7 @@ impl SaySo {
             return None;
         }
         let report = shown(&message);
-        self.reports.change(|reports| reports.draft(message)).ok()?;
+        self.drafts.lock().unwrap_or_else(PoisonError::into_inner).push(message);
         Some(report)
     }
 
@@ -371,9 +383,18 @@ impl SaySo {
 }
 
 impl SaySo {
+    fn take_draft(&self, id: &str) -> Option<Message> {
+        let mut drafts = self.drafts.lock().unwrap_or_else(PoisonError::into_inner);
+        let draft = drafts.iter().position(|draft| draft.id == id)?;
+        Some(drafts.remove(draft))
+    }
+
     /// Makes reports of what happened before this start.
     fn collect(&self) {
         self.collected.call_once(|| {
+            // Another process may have taken a note away and not yet said so, while the log still has that crash
+            #[cfg(windows)]
+            let _alone = lock(self.folder.join("collecting.lock"));
             #[cfg(any(target_os = "android", target_os = "linux", windows))]
             let noted = catch::collect(&self.folder);
             #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
@@ -386,7 +407,6 @@ impl SaySo {
                 })
                 .collect();
             let _ = self.reports.change(|reports| {
-                reports.drop_drafts();
                 let mut found = vec![];
                 for (_process, origin, at, crash) in noted {
                     // The log has it too, and says less
@@ -525,7 +545,6 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     /// Answers like this, after doing something. Records what arrives
     struct Fake {
@@ -621,6 +640,31 @@ mod tests {
         assert_eq!(waiting.iter().map(|waiting| waiting.message.times).collect::<Vec<_>>(), [1, 2, 1]);
         assert!(waiting.iter().all(|waiting| waiting.message.details.contains(r#""version":"1.3.0""#)));
         fs::remove_dir_all(folder("newest")).unwrap();
+    }
+
+    #[test]
+    fn a_problem_goes_after_a_yes_and_no_other_window_takes_it_away() {
+        let fake = || Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes: vec![] };
+        let (say_so, _) = start("draft", fake());
+        say_so.set_reporting(Reporting::Always);
+        let [first, second, third] =
+            ["It is stuck", "It is slow", "Never mind"].map(|text| say_so.describe_problem(text).unwrap());
+        let (other, _) = start("draft", fake());
+        other.collect();
+        say_so.discard_report(&third.id);
+        say_so.send_reports();
+        assert!(say_so.reports.read().waiting.is_empty());
+        for (report, note) in [(&first, None), (&second, Some(String::new())), (&third, None)] {
+            say_so.clone().send_report(&report.id, note);
+        }
+        let waiting = say_so.reports.read().waiting;
+        let notes = waiting.iter().map(|waiting| (waiting.approved, waiting.message.note.as_deref().unwrap()));
+        assert_eq!(notes.collect::<Vec<_>>(), [(true, "It is stuck"), (true, "It is slow")], "no more to say, but not less");
+        // Those that send are still at it. One more is left, which `start` has waiting
+        while Arc::strong_count(&say_so) > 2 {
+            thread::yield_now();
+        }
+        fs::remove_dir_all(folder("draft")).unwrap();
     }
 
     #[cfg(windows)]
