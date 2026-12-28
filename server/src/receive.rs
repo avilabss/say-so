@@ -39,9 +39,10 @@ impl Receiver {
         let today = self.today();
         self.networks.tidy();
         let mut shares = self.shares.lock().unwrap();
-        let store = self.store.lock().unwrap();
-        for ((day, app), shares) in shares.iter() {
-            store.networks(day, app, shares.largest, shares.total)?;
+        let mut store = self.store.lock().unwrap();
+        for ((day, app), shares) in shares.iter_mut() {
+            store.networks(day, app, shares.largest, shares.more)?;
+            shares.more = 0;
         }
         shares.retain(|(day, _), _| *day == today);
         store.forget_old_reports(&today)?;
@@ -188,7 +189,7 @@ mod tests {
     }
 
     fn number(receiver: &Receiver, sql: &str) -> i64 {
-        receiver.store.lock().unwrap().0.query_row(sql, [], |row| row.get(0)).unwrap()
+        receiver.store.lock().unwrap().db.query_row(sql, [], |row| row.get(0)).unwrap()
     }
 
     #[tokio::test]
@@ -260,6 +261,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_report_is_stored_as_it_was_sent() {
+        let receiver = receiver();
+        let read = |body: &[u8]| serde_json::from_slice::<serde_json::Value>(body).unwrap();
+        for (name, body) in samples("report/accepted") {
+            let id = read(&body)["id"].as_str().unwrap().to_owned();
+            send(&receiver, "/report", body.clone()).await;
+            let store = receiver.store.lock().unwrap();
+            let kept: String = store.db.query_row("select body from reports where id = ?", [id], |row| row.get(0)).unwrap();
+            assert!(read(kept.as_bytes()) == read(&body) || name.contains("unknown-field"), "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn unknown_fields_are_not_stored() {
         let receiver = receiver();
         send(&receiver, "/report", sample("report/accepted/unknown-field.json")).await;
@@ -280,7 +294,7 @@ mod tests {
             .store
             .lock()
             .unwrap()
-            .0
+            .db
             .execute_batch(
                 "with recursive i(n) as (select 1 union all select n + 1 from i where n < 50000)
              insert into users select '2026-12-28', 'example', 'v' || n, 'ios', '', 0, 1, 0, 0, 0, 0 from i",
@@ -297,9 +311,13 @@ mod tests {
             send(&receiver, "/count", sample("count/accepted/usual.json")).await;
         }
         send(&receiver, "/report", sample("report/accepted/with-note.json")).await;
-        receiver.store.lock().unwrap().0.execute("update reports set day = '2026-09-28'", []).unwrap(); // 91 days ago
+        receiver.store.lock().unwrap().db.execute("update reports set day = '2026-09-29'", []).unwrap(); // 90 days ago
         receiver.tidy().unwrap();
         assert_eq!(number(&receiver, "select largest * 10 + total from networks"), 33);
+        send(&receiver, "/count", sample("count/accepted/usual.json")).await;
+        receiver.tidy().unwrap();
+        receiver.tidy().unwrap();
+        assert_eq!(number(&receiver, "select largest * 10 + total from networks"), 44);
         assert_eq!(number(&receiver, "select count(*) from reports"), 0);
     }
 

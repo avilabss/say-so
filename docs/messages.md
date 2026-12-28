@@ -5,8 +5,9 @@ What an app sends and what the server answers. Installed apps send these for yea
 
 ## Rules for both
 
-- `POST` with a JSON object in UTF-8 and `Content-Type: application/json`. Every name appears once, a missing value is left
-  out rather than `null`, whole numbers stay below 2^53, sizes are in bytes.
+- `POST` with a JSON object in UTF-8 and `Content-Type: application/json`. Every name appears once, also inside `used`. A missing
+  value is left out and never `null`. `v`, `times`, `module`, `at` and `line` are whole numbers, `again` is `true`, all other values are text.
+  Sizes are in bytes.
 - `v` is the version of the format, now 1. A new optional field or a new listed value keeps it, any other change raises it.
 - The server ignores a field it doesn't know, never stores it, and raises an alarm. It understands every `v` ever released
   and is updated before any app that sends something new.
@@ -19,7 +20,7 @@ What an app sends and what the server answers. Installed apps send these for yea
 
 ## `POST /count`: used today
 
-At most 4 KB. Sent when the app comes to the front, at most once a day, and only after a yes.
+At most 4,096 bytes. Sent when the app comes to the front, at most once a day, and only after a yes.
 
 | Field | | Meaning |
 |---|---|---|
@@ -28,19 +29,21 @@ At most 4 KB. Sent when the app comes to the front, at most once a day, and only
 | `day` | always | Today, as the app believes it |
 | `first` | always, may be empty | `week`: first time since Monday. `month`: first time this month. `ever`: first time on this installation, and then with the other two |
 | `used` | optional | The features used on the last earlier day of use: `1`, `2-5`, `6-20` or `21+` times. Empty when none was used. Left out when there was no such day, it was already told, or the app had another version then |
-| `again` | optional, `true` | An earlier try was sent in full or in part and no answer came, so this may be a double. Stays until a message is answered, also on a later day |
+| `again` | optional, `true` | An earlier try was sent in full or in part and no answer came, so this may be a double. Stays in every later message, whatever its day, until one is answered with 2xx, 400 or 413 |
 
-The server counts only on its own current day. For any other day it answers 409 with its own: the app works `first` out again
-for that day and resends once.
+The server counts only on its own current day. For any other day it answers 409 with its own. If that is the day on which it last
+counted this installation, the app is done: resending would count it twice. Otherwise the app works `first` out again for that day
+and resends once.
 
 ## `POST /report`: something went wrong
 
-At most 64 KB. Sent only after the person saw it, or chose to always send.
+At most 65,536 bytes. Sent only after the person saw it, or chose to always send. An app whose report is longer leaves out the last
+places of each stack until it fits.
 
 | Field | | Meaning |
 |---|---|---|
 | `v`, `app`, `version`, `system` | always | |
-| `id` | always | 32 of `0-9 a-f`, random, new for each report. A resend keeps it |
+| `id` | always | 32 of `0-9 a-f`, random, new for each report. A resend keeps it, and is the same to the byte: from the first try on, a report never changes |
 | `build` | always | |
 | `system_version` | optional | At most 64 bytes |
 | `device` | optional | The model, at most 64 bytes |
@@ -49,16 +52,20 @@ At most 64 KB. Sent only after the person saw it, or chose to always send.
 | `source` | always | Who recorded it, see below |
 | `kind` | always | `panic`, `exception`, `fault`, `abort`, `hang`, or `problem` when a person wrote it |
 | `day` | always | When it happened, by the device's clock |
-| `times` | always | How often it happened before it was sent, from 1 |
-| `modules` | optional | At most 64 program files: `id` (optional) is the file's build ID in lower case without separators, at most 64 of `0-9 a-f`. `name` is the file's name without folders, at most 128 bytes |
-| `errors` | always, but never with `problem` | 1 to 4. `errors[0]` is what happened, each next one the cause of the one before. `type` is the signal, exception or code, at most 128 bytes. `stack` is at most 128 places, may be empty, and starts where it stopped |
+| `times` | always | How often it happened before the first try, 1 to 4,294,967,295. Once more after that is a new report |
+| `modules` | optional | At most 64 program files: `id` (optional) is at most 64 of `0-9 a-f`: the build ID of an ELF file, the UUID of an Apple one, on Windows the PDB's GUID as it is printed and then its age in hex. `name` is the file's name without folders, at most 128 bytes |
+| `errors` | always, but never with `problem` | 1 to 4. `errors[0]` is what happened, each next one the cause of the one before. `type` is the name of the signal or exception, or a code, never its message: at most 128 bytes without spaces and slashes. `stack` is at most 128 places, may be empty, and starts where it stopped |
 | `note` | always with `problem`, else optional | What the person wrote, 1 to 4,000 bytes. The only free text |
 
 `version`, `build`, `system_version` and `device` are those of the moment it happened. A stored report is sent as it was written, even by
 a newer app. A place in `stack` is one of
 
 - `{"module":0,"at":130764}`: the module's place in `modules`, and the number its source gave, unchanged;
-- `{"name":"a.b.c","line":12}`: a function by its name in the shipped app, at most 256 bytes. `line` is optional.
+- `{"name":"a.b.c","line":12}`: a function by its name in the shipped app, at most 256 bytes. `line` is optional, 1 to 4,294,967,295.
+  A place that belongs to no file is `{"name":"unknown"}`, so that the others keep their position.
+
+Nothing here is copied from a text that the app or the system wrote for people, as those hold names of files, computers and persons. The
+server can't check that, so whoever writes the part for a system has to.
 
 ### What `at` counts from
 
@@ -67,11 +74,11 @@ a newer app. A place in `stack` is one of
 | `android-exit-info` | The record's `rel_pc`: the ELF file's own address | Already moved back into the call |
 | `metrickit` | `offsetIntoBinaryTextSegment`: from the start of the image | Return addresses |
 | `panic-hook` | The ELF file's own address on Android and Linux. On Windows from the start of the image. The first places are the hook and Rust's panic | Return addresses, the first too |
-| `signal` | The ELF file's own address | Return addresses |
+| `signal` | The ELF file's own address. The first is the instruction that failed | Return addresses |
 | `windows-filter` | From the start of the image | Return addresses |
 | `windows-event-log` | From the start of the image. Only one place | |
 | `dotnet` | From the start of the image | Return addresses |
-| `kotlin`, `gdscript` | Names and lines only | |
+| `kotlin`, `gdscript` | Names and lines only: a report with `at` is refused | |
 | `person` | Nothing. Always with `problem` | |
 
 A return address is the instruction after the call: look up the one before.
@@ -81,10 +88,10 @@ A return address is the instruction after the call: look up the one before.
 | Status | The app |
 |---|---|
 | 2xx | is done |
-| 409 with `{"day":"2026-12-29"}`, only to `/count` | resends once for that day. After a second 409 it waits as below |
+| 409 with `{"day":"2026-12-29"}`, only to `/count` | resends once for that day, unless it was counted then. After a second 409 it waits as below |
 | 400, 413 | deletes the message: it can never be accepted |
 | 410 with `{"stop":"count"}` or `{"stop":"report"}` | sends none of that kind for 30 days |
 | anything else, or none | keeps it and tries at a later start or return to the front, at least an hour on |
 
-A report is deleted unsent after 30 days. For an app, version, `v` or listed value that the server doesn't know, a report gets 503, so that it comes
+A report is deleted unsent after 30 days, also while a 410 holds it back. For an app, version, `v` or listed value that the server doesn't know, a report gets 503, so that it comes
 again once the server does. A count gets 204: it is noted as unknown, and one of an unknown version still counts for the app.

@@ -11,8 +11,8 @@ const COUNTS_A_SECOND: u32 = 10;
 const COUNTS_AT_ONCE: u32 = 600;
 const REPORTS_A_MINUTE: u32 = 10;
 const REPORTS_AT_ONCE: u32 = 60;
-/// About 16 MB. Networks beyond it are counted, but can't be the largest any more
-const MOST_NETWORKS: usize = 500_000;
+/// About 2 MB for each app and day. Later networks only add to the total: one that sends a fifth of a day is among the first
+const MOST_NETWORKS: usize = 100_000;
 
 type Network = u64;
 
@@ -27,12 +27,13 @@ pub struct Networks {
 pub struct Shares {
     by_network: HashMap<Network, u32>,
     pub largest: u32,
-    pub total: u32,
+    /// Since they were last written down
+    pub more: u32,
 }
 
 impl Shares {
     pub fn add(&mut self, network: Network) {
-        self.total += 1;
+        self.more += 1;
         if self.by_network.len() < MOST_NETWORKS || self.by_network.contains_key(&network) {
             let n = self.by_network.entry(network).or_default();
             *n += 1;
@@ -51,7 +52,8 @@ impl Networks {
         }
     }
 
-    /// The part of an address that one household, company or operator shares: 24 bits of IPv4, 48 of IPv6.
+    /// The part of an address that one customer can move around in: 24 bits is the smallest IPv4 network on the internet, 48 of IPv6
+    /// the largest that a customer usually gets.
     pub fn of(&self, address: IpAddr) -> Network {
         let shared = match address.to_canonical() {
             IpAddr::V4(v4) => v4.to_ipv6_mapped().to_bits() & !0xff,

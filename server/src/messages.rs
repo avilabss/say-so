@@ -1,6 +1,8 @@
 //! What apps send. docs/messages.md is the rule, the samples in messages/ are the test.
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::de::{DeserializeOwned, Error, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Formatter};
 use time::{Date, format_description::BorrowedFormatItem, macros::format_description};
 
 pub const DAY: &[BorrowedFormatItem<'_>] = format_description!("[year]-[month]-[day]");
@@ -69,13 +71,13 @@ pub struct Count {
     pub app: String,
     pub version: String,
     pub system: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub system_version: Option<String>,
     pub day: String,
     pub first: Vec<First>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "features")]
     pub used: Option<BTreeMap<String, Step>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub again: Option<bool>,
 }
 
@@ -87,9 +89,9 @@ pub struct Report {
     pub version: String,
     pub build: String,
     pub system: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub system_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     pub arch: String,
     pub lib: String,
@@ -99,15 +101,15 @@ pub struct Report {
     pub times: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<Module>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<Mistake>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Module {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub name: String,
 }
@@ -122,13 +124,13 @@ pub struct Mistake {
 /// Either `module` and `at`, or `name` and perhaps `line`
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Place {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub module: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
 }
 
@@ -194,9 +196,11 @@ impl Report {
                 rule(self.kind != "problem", "a problem with errors")?;
                 rule((1..=4).contains(&errors.len()), "number of errors")?;
                 for error in errors {
-                    rule(sized(&error.kind, 128), "an error's type")?;
+                    rule(sized(&error.kind, 128) && !error.kind.contains([' ', '/', '\\']), "an error's type")?;
                     rule(error.stack.len() <= 128, "too many places")?;
                     rule(error.stack.iter().all(|place| place.is_right(self.modules.len())), "a place")?;
+                    let named = error.stack.iter().all(|place| place.name.is_some());
+                    rule(named || !matches!(self.source.as_str(), "kotlin" | "gdscript"), "a place by its address in a script")?;
                 }
             }
         }
@@ -211,10 +215,38 @@ impl Place {
     fn is_right(&self, modules: usize) -> bool {
         match self {
             Place { module: Some(module), at: Some(at), name: None, line: None } => *module < modules && *at < 1 << 53,
-            Place { module: None, at: None, name: Some(name), .. } => sized(name, 256),
+            Place { module: None, at: None, name: Some(name), line } => sized(name, 256) && *line != Some(0),
             _ => false,
         }
     }
+}
+
+/// Serde takes `null` for a missing value. Here it is a mistake.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
+}
+
+/// Serde lets the last one win when a name appears twice.
+fn features<'de, D: Deserializer<'de>>(from: D) -> Result<Option<BTreeMap<String, Step>>, D::Error> {
+    struct Features;
+    impl<'de> Visitor<'de> for Features {
+        type Value = BTreeMap<String, Step>;
+
+        fn expecting(&self, to: &mut Formatter) -> fmt::Result {
+            to.write_str("features and how often they were used")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut from: A) -> Result<Self::Value, A::Error> {
+            let mut all = BTreeMap::new();
+            while let Some((feature, step)) = from.next_entry()? {
+                if all.insert(feature, step).is_some() {
+                    return Err(A::Error::custom("a feature twice"));
+                }
+            }
+            Ok(all)
+        }
+    }
+    from.deserialize_map(Features).map(Some)
 }
 
 /// `v` first: what follows can only be judged by the rules of that version.

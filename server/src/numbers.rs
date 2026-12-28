@@ -1,6 +1,7 @@
 //! The questions the dashboard asks of the sums.
 use crate::messages::Step;
 use rusqlite::{Connection, Result, Row, ToSql, named_params};
+use std::collections::BTreeMap;
 
 /// A sum that may hold doubles: `most` with every message that was sent again, `least` without them.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -104,8 +105,8 @@ impl Asked<'_> {
         let step = |step: Step| format!("coalesce(sum(n) filter (where step = '{}'), 0)", step.text());
         self.list(
             &format!(
-                "select feature, {}, coalesce(sum(n), 0) from features left join uses using (app, feature)
-                 where app = :app and (day is null or day >= :from) group by feature order by 6 desc, feature",
+                "select feature, {}, coalesce(sum(n), 0) from features left join (select * from uses where day >= :from) as uses using (app, feature)
+                 where app = :app group by feature order by 6 desc, feature",
                 Step::ALL.map(step).join(", ")
             ),
             |row| {
@@ -122,12 +123,22 @@ impl Asked<'_> {
         )
     }
 
-    /// Days on which one network sent over a fifth. In a small crowd that says nothing, so only from 100 messages on.
-    pub fn crowded_days(&self) -> Result<Vec<String>> {
-        self.list(
-            "select distinct day from networks where day >= :from and (:app is null or app = :app) and total >= 100 and largest * 5 > total",
-            |row| row.get(0),
-        )
+    /// Days of which over a fifth is doubtful, and why. In a small crowd that says nothing, so only from 100 messages on.
+    pub fn doubtful_days(&self) -> Result<BTreeMap<String, String>> {
+        let days = self.list(
+            "with used as (select day, sum(n) as n, sum(n * again) as again from users
+                           where day >= :from and (:app is null or app = :app) group by day),
+                  odd as (select day, sum(n) as n from oddities where day >= :from and (:app is null or app = :app) group by day),
+                  doubtful as (
+                      select day, 'came from one network' as why from networks
+                      where day >= :from and (:app is null or app = :app) and total >= 100 and largest * 5 > total
+                      union select day, 'may be counted twice' from used where n >= 100 and again * 5 > n
+                      union select day, 'was refused or not known' from odd left join used using (day)
+                      where odd.n + coalesce(used.n, 0) >= 100 and odd.n * 5 > odd.n + coalesce(used.n, 0))
+             select day, group_concat(why, ', ') from doubtful group by day",
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(days.into_iter().collect())
     }
 
     pub fn reports(&self) -> Result<Vec<Used>> {

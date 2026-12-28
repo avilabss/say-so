@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "app": "example",
+  "version": "1.4.0",
+  "system": "android",
+  "system_version": "16",
+  "day": "2026-12-28",
+  "first": [
+    "week"
+  ],
+  "used": {
+    "scan": "6-20",
+    "export": "1"
+  },
+  "again": null
+}

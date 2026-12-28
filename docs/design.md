@@ -80,7 +80,7 @@ usual ones:
   belong together.
 - **`source`** says who recorded the crash, and `at` is that source's number unchanged. The server knows what each source means, so a
   mistake in reading it is put right there and not in installed apps.
-- **The device keeps** at most 3 different reports, for 30 days. The same crash again only raises `times`.
+- **The device keeps** at most 3 different reports, for 30 days. The same crash again only raises `times`, until the first try to send it.
 - **410** stops an app from sending for 30 days, should a version ever send too much.
 
 ## Counting

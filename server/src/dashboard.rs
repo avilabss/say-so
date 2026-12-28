@@ -3,13 +3,14 @@
 use crate::messages::{DAY, Step, is_name, is_version};
 use crate::numbers::{Asked, Feature, Sum, Used, all_apps};
 use crate::receive::Receiver;
+use crate::store::OTHER;
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, http::StatusCode, http::header, routing::get, routing::put};
 use maud::{DOCTYPE, Html, html};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, collections::HashMap, path::PathBuf, sync::Arc};
 use time::{Date, Duration, OffsetDateTime};
 
 const PERIODS: [(i64, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "Year")];
@@ -39,7 +40,7 @@ async fn announce(
     Path((app, version)): Path<(String, String)>,
     Json(release): Json<Release>,
 ) -> Response {
-    if !is_name(&app) || !is_version(&version) || !release.features.iter().all(|feature| is_name(feature)) {
+    if !is_name(&app) || !is_version(&version) || version == OTHER || !release.features.iter().all(|feature| is_name(feature)) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     match private.receiver.announce(&app, &version, &release.features) {
@@ -81,7 +82,7 @@ fn draw(db: &Connection, choice: Choice, today: Date) -> rusqlite::Result<Html> 
     let from = text(today - Duration::days(period - 1));
     let asked = Asked { db, app: app.as_deref(), from: &from };
 
-    // Whole weeks and months, also those that began before the period
+    // Weeks and months say nothing over 30 days, so these always show a year
     let long = text(today - Duration::days(period.max(365)));
     let longer = Asked { from: &long, ..asked };
     let (weeks, months) = (longer.weeks()?, longer.months()?);
@@ -91,7 +92,7 @@ fn draw(db: &Connection, choice: Choice, today: Date) -> rusqlite::Result<Html> 
     let find = |list: &[Used], label: &str| list.iter().find(|used| used.label == label).cloned().unwrap_or_default();
     let yesterday = find(&days, &text(today - Duration::days(1)));
 
-    let crowded = asked.crowded_days()?;
+    let doubtful = asked.doubtful_days()?;
     let doubts = asked.doubts()?;
     let reports = asked.reports()?;
     let link = |app: Option<&str>, days: i64| match app {
@@ -136,12 +137,12 @@ fn draw(db: &Connection, choice: Choice, today: Date) -> rusqlite::Result<Html> 
                     }
                     section.wide {
                         h2 { "Each day" }
-                        (chart(&days, &crowded))
+                        (chart(&days, &doubtful))
                         p.legend { span.new {} "New" span.back {} "Returning"
-                            @if !crowded.is_empty() { span.odd {} "Over a fifth came from one network" } }
+                            @if !doubtful.is_empty() { span.odd {} "Over a fifth is doubtful, see below" } }
                     }
-                    section { h2 { "Each week" } (chart(&weeks, &[])) p.note { "By the Monday it begins with" } }
-                    section { h2 { "Each month" } (chart(&months, &[])) }
+                    section { h2 { "Each week" } (chart(&weeks, &BTreeMap::new())) p.note { "By the Monday it begins with" } }
+                    section { h2 { "Each month" } (chart(&months, &BTreeMap::new())) }
                     @if app.is_none() { section { h2 { "Apps" } (table("App", &asked.apps()?)) } }
                     section { h2 { "Versions" } (table("Version", &asked.versions()?)) }
                     section { h2 { "Systems" } (table("System", &asked.systems()?)) }
@@ -164,6 +165,12 @@ fn draw(db: &Connection, choice: Choice, today: Date) -> rusqlite::Result<Html> 
                             "Anyone can send a message that looks like an app's, so take these numbers as good estimates. They count installations, not
                             people. A range means that some messages may have been counted twice."
                         }
+                        @if !doubtful.is_empty() {
+                            table {
+                                thead { tr { th { "Day" } th { "Over a fifth of it" } } }
+                                tbody { @for (day, why) in &doubtful { tr { td { (day) } td { (why) } } } }
+                            }
+                        }
                         @if !doubts.is_empty() {
                             table {
                                 thead { tr { th { "Noticed" } th { "App" } th.n { "Messages" } } }
@@ -183,7 +190,7 @@ fn figure(name: &str, sum: Sum, what: &str) -> Html {
     html! { div { h2 { (name) } p { (range(sum)) } small { (what) } } }
 }
 
-fn chart(all: &[Used], odd: &[String]) -> Html {
+fn chart(all: &[Used], odd: &BTreeMap<String, String>) -> Html {
     let top = scale(all.iter().map(|used| used.all.most).max().unwrap_or(0));
     let percent = |n: i64| format!("height:{:.2}%", n as f64 * 100.0 / top as f64);
     let named = all.len().div_ceil(6).max(1);
@@ -194,7 +201,7 @@ fn chart(all: &[Used], odd: &[String]) -> Html {
                 div.bar title={ (used.label) ": " (range(used.all)) ", " (range(used.new)) " new" } {
                     div.new style=(percent(used.new.most)) {}
                     div.back style=(percent(used.all.most - used.new.most)) {}
-                    @if odd.contains(&used.label) { div.odd {} }
+                    @if odd.contains_key(&used.label) { div.odd {} }
                     // Counted from the newest, whose name matters most
                     @if (all.len() - 1 - i).is_multiple_of(named) { span { (short(&used.label)) } }
                 }
@@ -301,7 +308,7 @@ mod tests {
         add(&mut store, "2026-12-28", r#""week""#, "");
         add(&mut store, "2027-01-01", r#""month""#, r#","again":true"#);
         add(&mut store, "2027-01-03", "", "");
-        let asked = Asked { db: &store.0, app: Some("example"), from: "2026-12-01" };
+        let asked = Asked { db: &store.db, app: Some("example"), from: "2026-12-01" };
         let of = |list: Vec<Used>| list.into_iter().map(|used| (used.label, used.all.least, used.all.most)).collect::<Vec<_>>();
         assert_eq!(of(asked.weeks().unwrap()), [("2026-12-21".into(), 1, 1), ("2026-12-28".into(), 1, 1)]);
         assert_eq!(of(asked.months().unwrap()), [("2026-12".into(), 1, 1), ("2027-01".into(), 0, 1)]);
@@ -309,8 +316,39 @@ mod tests {
         let features = asked.features().unwrap();
         assert_eq!((features[0].steps, features[0].share), ([0, 4, 0, 0], 1.0));
         assert_eq!((features[1].name.as_str(), features[1].share), ("never", 0.0));
-        let page = draw(&store.0, Choice { app: None, days: None }, date!(2027 - 01 - 04)).unwrap().into_string();
+        let page = draw(&store.db, Choice { app: None, days: None }, date!(2027 - 01 - 04)).unwrap().into_string();
         assert!(page.contains("0–1"), "a month whose only message may be a double is a range");
+    }
+
+    #[test]
+    fn a_feature_that_fell_out_of_use_stays_in_the_list() {
+        let mut store = Store::in_memory();
+        store.announce("example", "1.4.0", &["scan".into(), "other".into()]).unwrap();
+        add(&mut store, "2026-12-01", "", "");
+        let asked = Asked { db: &store.db, app: Some("example"), from: "2026-12-28" };
+        assert_eq!(asked.features().unwrap().iter().map(|feature| feature.share).collect::<Vec<_>>(), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn doubtful_days_are_marked() {
+        let mut store = Store::in_memory();
+        store.announce("example", "1.4.0", &["scan".into()]).unwrap();
+        for i in 0..100 {
+            add(&mut store, "2026-12-26", "", if i < 30 { r#","again":true"# } else { "" });
+            add(&mut store, "2026-12-27", "", "");
+        }
+        // 600 of 1,300, with a restart between
+        store.networks("2026-12-26", "example", 600, 600).unwrap();
+        store.networks("2026-12-26", "example", 1, 700).unwrap();
+        store.networks("2026-12-27", "example", 10, 100).unwrap();
+        let asked = Asked { db: &store.db, app: Some("example"), from: "2026-12-01" };
+        let doubtful = asked.doubtful_days().unwrap();
+        assert_eq!(doubtful.keys().collect::<Vec<_>>(), ["2026-12-26"]);
+        assert_eq!(doubtful["2026-12-26"], "came from one network, may be counted twice");
+        for _ in 0..30 {
+            store.odd("2026-12-27", "example", crate::store::Oddity::UnknownVersion).unwrap();
+        }
+        assert_eq!(Asked { ..asked }.doubtful_days().unwrap()["2026-12-27"], "was refused or not known");
     }
 
     #[test]

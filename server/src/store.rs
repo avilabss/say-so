@@ -5,9 +5,10 @@ use std::path::Path;
 
 /// Google's data safety form counts deletion within 90 days as a way for people to have data deleted
 const KEEP_REPORTS_DAYS: i64 = 90;
-/// Keeps invented messages from filling the disk of a small server. At 2 KB each that is a million reports
+/// Keeps invented reports from filling the disk of a small server. At 2 KB each that is a million
 const MOST_REPORT_BYTES: i64 = 2 << 30;
-/// Invented system versions could make a new row each. Beyond this many a day they are left out; real use stays far below
+/// Invented system versions could make a new row each. Beyond this many a day they are left out. Eight apps with four versions on
+/// six systems of ten versions each make 1,920
 const MOST_ROWS_A_DAY: i64 = 50_000;
 
 /// `again` keeps messages that may be doubles apart, so that a sum can be shown with and without them.
@@ -32,7 +33,7 @@ create table if not exists reports(
 create index if not exists reports_by_day on reports(day);
 ";
 
-/// For counts of a version that nobody announced
+/// For counts of a version that nobody announced. No release may have this name
 pub const OTHER: &str = "other";
 
 /// What the server couldn't use, or doubts. For `app`, "" is one it doesn't know: its name is never stored.
@@ -69,7 +70,10 @@ pub enum Kept {
     Full,
 }
 
-pub struct Store(pub Connection);
+pub struct Store {
+    pub db: Connection,
+    report_bytes: i64,
+}
 
 impl Store {
     pub fn open(file: &Path) -> Result<Store> {
@@ -85,13 +89,14 @@ impl Store {
         // With a write-ahead log, "normal" can lose the last moment in a power cut but never harms the file
         db.execute_batch("pragma journal_mode = wal; pragma synchronous = normal;")?;
         db.execute_batch(TABLES)?;
-        db.set_prepared_statement_cache_capacity(64);
-        Ok(Store(db))
+        db.set_prepared_statement_cache_capacity(64); // Usually 16, and there are more statements than that below
+        let report_bytes = report_bytes(&db)?;
+        Ok(Store { db, report_bytes })
     }
 
-    /// Makes an app's version known, and adds to its features.
+    /// Makes an app's version known, and adds to its features. They stay known, as older versions go on naming them.
     pub fn announce(&mut self, app: &str, version: &str, features: &[String]) -> Result<()> {
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         tx.execute("insert or ignore into apps values(?)", [app])?;
         tx.execute("insert or ignore into versions values(?, ?)", [app, version])?;
         for feature in features {
@@ -102,11 +107,11 @@ impl Store {
 
     /// Adds a message to the sums of `day`. False if the app is unknown.
     pub fn count(&mut self, count: &Count) -> Result<bool> {
-        if !known_app(&self.0, &count.app)? {
+        if !known_app(&self.db, &count.app)? {
             self.odd(&count.day, "", Oddity::UnknownApp)?;
             return Ok(false);
         }
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let Count { app, system, day, .. } = count;
         let version = if known_version(&tx, app, &count.version)? {
             &count.version
@@ -156,46 +161,55 @@ impl Store {
     }
 
     /// Keeps a report. One that is here already is a resend, and as good as kept.
-    pub fn report(&self, report: &Report, today: &str) -> Result<Kept> {
+    pub fn report(&mut self, report: &Report, today: &str) -> Result<Kept> {
         let Report { id, app, version, kind, .. } = report;
-        if !known_app(&self.0, app)? {
+        if !known_app(&self.db, app)? {
             self.odd(today, "", Oddity::UnknownApp)?;
             return Ok(Kept::Unknown);
         }
-        if !known_version(&self.0, app, version)? {
+        if !known_version(&self.db, app, version)? {
             self.odd(today, app, Oddity::UnknownVersion)?;
             return Ok(Kept::Unknown);
         }
-        let bytes: i64 = self.0.prepare_cached("select (page_count - freelist_count) * page_size from pragma_page_count, pragma_freelist_count, pragma_page_size")?.query_row([], |row| row.get(0))?;
-        if bytes > MOST_REPORT_BYTES {
+        if self.report_bytes > MOST_REPORT_BYTES {
             return Ok(Kept::Full);
         }
         let body = serde_json::to_string(report).expect("a report is plain data");
-        self.0
-            .prepare_cached("insert or ignore into reports values(?, ?, ?, ?, ?, ?)")?
-            .execute([id, today, app, version, kind, &body])?;
+        let mut add = self.db.prepare_cached("insert or ignore into reports values(?, ?, ?, ?, ?, ?)")?;
+        if add.execute([id, today, app, version, kind, &body])? > 0 {
+            self.report_bytes += body.len() as i64;
+        }
         Ok(Kept::Yes)
     }
 
     pub fn odd(&self, day: &str, app: &str, what: Oddity) -> Result<()> {
-        let app = if known_app(&self.0, app)? { app } else { "" };
-        odd(&self.0, day, app, what)
+        let app = if known_app(&self.db, app)? { app } else { "" };
+        odd(&self.db, day, app, what)
     }
 
-    /// How much of a day came from the busiest network. The counting starts anew with the server, so the fuller count stays.
-    pub fn networks(&self, day: &str, app: &str, largest: u32, total: u32) -> Result<()> {
-        self.0
+    /// Adds to how much of a day came from the busiest network. That is known only as long as the server runs, so after a restart
+    /// `largest` is the least it can be.
+    pub fn networks(&self, day: &str, app: &str, largest: u32, more: u32) -> Result<()> {
+        self.db
             .prepare_cached(
-                "insert into networks values(?, ?, ?, ?) on conflict do update set largest = excluded.largest, total = excluded.total
-                 where excluded.total >= total",
+                "insert into networks values(?, ?, ?, ?) on conflict do update set
+                 largest = max(largest, excluded.largest), total = total + excluded.total",
             )?
-            .execute(params![day, app, largest, total])?;
+            .execute(params![day, app, largest, more])?;
         Ok(())
     }
 
-    pub fn forget_old_reports(&self, today: &str) -> Result<usize> {
-        self.0.execute("delete from reports where day < date(?, ?)", params![today, format!("-{KEEP_REPORTS_DAYS} days")])
+    pub fn forget_old_reports(&mut self, today: &str) -> Result<()> {
+        let oldest = format!("-{KEEP_REPORTS_DAYS} days");
+        if self.db.execute("delete from reports where day <= date(?, ?)", [today, &oldest])? > 0 {
+            self.report_bytes = report_bytes(&self.db)?;
+        }
+        Ok(())
     }
+}
+
+fn report_bytes(db: &Connection) -> Result<i64> {
+    db.query_row("select coalesce(sum(octet_length(body)), 0) from reports", [], |row| row.get(0))
 }
 
 fn odd(db: &Connection, day: &str, app: &str, what: Oddity) -> Result<()> {

@@ -18,5 +18,7 @@ COPY --from=build /say-so-server /
 # A new volume takes its owner from here. 65532 is the usual number for nobody in particular
 COPY --from=build --chown=65532:65532 /data /data
 USER 65532:65532
+# SQLite sorts long periods in a file, and nothing else in here can be written to
+ENV SQLITE_TMPDIR=/data
 ENV SAY_SO_DATA=/data SAY_SO_PUBLIC=0.0.0.0:8080 SAY_SO_PRIVATE=0.0.0.0:8081
 ENTRYPOINT ["/say-so-server"]
