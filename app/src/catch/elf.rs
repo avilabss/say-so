@@ -8,6 +8,10 @@ type Header = libc::Elf64_Phdr;
 #[cfg(target_pointer_width = "32")]
 type Header = libc::Elf32_Phdr;
 
+pub fn this_process() -> String {
+    std::process::id().to_string()
+}
+
 /// A path as the system takes it, with a zero at its end
 pub type Path0 = CString;
 

@@ -1,7 +1,6 @@
 //! What Windows has for the crate: its version, an HTTP client, and a log of how programs ended.
 use crate::messages::{Crash, Mistake, Place};
-use crate::{App, Device, Platform, Posted, SAME_CRASH, SaySo, SystemCrash, catch};
-use std::os::windows::ffi::OsStrExt;
+use crate::{App, Device, Platform, Posted, SaySo, SystemCrash, catch};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -40,7 +39,7 @@ impl Platform for Windows {
     }
 
     /// Of what no handler in the process gets to see, such as `abort` in C++ or an error that .NET ends the program for. The
-    /// log tells only the last place.
+    /// log tells only the last place. These are of all programs, and `collect` picks this app's.
     fn crashes(&self, after: i64) -> Vec<SystemCrash> {
         // SAFETY: as with `post`
         unsafe { logged_crashes(after) }.unwrap_or_default()
@@ -141,40 +140,40 @@ impl Drop for Event {
 
 unsafe fn logged_crashes(after: i64) -> Option<Vec<SystemCrash>> {
     let is_open = |handle: EVT_HANDLE| (handle != 0).then_some(Event(handle));
-    let program: Vec<u16> = std::env::current_exe().ok()?.as_os_str().encode_wide().collect();
-    let program = String::from_utf16(&program).ok()?;
     let age = (crate::now() * 1000 - after).max(0);
     // SAFETY: see above
     unsafe {
         let log = wide("Application");
-        // The program's own path is no part of the query, as it could hold any character
         let which = wide(&format!(
             "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= {age}]]]"
         ));
-        let flags = EvtQueryChannelPath | EvtQueryReverseDirection;
-        let events = is_open(EvtQuery(0, log.as_ptr(), which.as_ptr(), flags))?;
+        let events = is_open(EvtQuery(0, log.as_ptr(), which.as_ptr(), EvtQueryChannelPath))?;
         let system = is_open(EvtCreateRenderContext(0, null(), EvtRenderContextSystem))?;
         let user = is_open(EvtCreateRenderContext(0, null(), EvtRenderContextUser))?;
 
         let mut found = vec![];
         let (mut event, mut count) = (0, 0);
-        // The newest first, and more than a few of one program tell nothing new
-        while found.len() < 8 && EvtNext(events.0, 1, &mut event, TIMEOUT as u32, 0, &mut count) != 0 {
+        while EvtNext(events.0, 1, &mut event, TIMEOUT as u32, 0, &mut count) != 0 {
             let event = Event(event);
             let (Some(times), Some(values)) = (Values::of(&event, &system), Values::of(&event, &user)) else { continue };
-            // Its name, version and time, the same of the module, the code, the offset, two of the process, and the two paths
-            let [Some(module), Some(code), Some(at), Some(path)] = [3, 6, 7, 10].map(|i| values.text(i)) else { continue };
-            let Some(time) = times.time(EvtSystemTimeCreated as usize) else { continue };
-            let Ok(at) = u64::from_str_radix(at.trim_start_matches("0x"), 16) else { continue };
-            if !path.eq_ignore_ascii_case(&program) {
-                continue;
-            }
-            let code = code.trim_start_matches("0x").to_ascii_lowercase();
-            let record = format!("windows-event-log {code}\nm  {module}\n1 {at}\n").into_bytes();
-            found.push(SystemCrash { at: time, origin: vec![], hang: false, record });
+            let Some(at) = times.time(EvtSystemTimeCreated as usize) else { continue };
+            // The program's name, version and time, the same of the module, the code, the offset, the process and when it was
+            // created, and the paths of both
+            let [Some(module), Some(code), Some(path)] = [3, 6, 11].map(|i| values.text(i)) else { continue };
+            let [Some(offset), Some(process), Some(created)] = [7, 8, 9].map(|i| values.number(i)) else { continue };
+            let origin = catch::process_name(process, created).into_bytes();
+            found.push(SystemCrash { at, origin, hang: false, record: record(&code, &module, &path, offset).into_bytes() });
         }
         Some(found)
     }
+}
+
+/// As [`crate::note`] reads it. For a place in no file, the log has "unknown" as both the file and its path, and as the offset the
+/// address itself, which nobody else may see.
+fn record(code: &str, module: &str, path: &str, offset: u64) -> String {
+    let code = code.trim_start_matches("0x").to_ascii_lowercase();
+    let place = if path.contains('\\') { format!("m  {module}\n1 {offset}\n") } else { "-\n".into() };
+    format!("windows-event-log {code}\n{place}")
 }
 
 /// The values of an event, as Windows lays them out: an array, and behind it the texts that it points to
@@ -207,6 +206,20 @@ impl Values {
             let start = value.Anonymous.StringVal;
             let len = (0..).take_while(|&i| *start.add(i) != 0).count();
             Some(String::from_utf16_lossy(std::slice::from_raw_parts(start, len)))
+        }
+    }
+
+    /// Also one that is written as a hexadecimal text, as the offset is, and on older versions of Windows the others too
+    #[allow(non_upper_case_globals)] // Windows' own names
+    fn number(&self, i: usize) -> Option<u64> {
+        let value = self.memory[..self.count.min(self.memory.len())].get(i)?;
+        // SAFETY: numbers by their types
+        unsafe {
+            match value.Type as EVT_VARIANT_TYPE {
+                EvtVarTypeInt32 | EvtVarTypeUInt32 | EvtVarTypeHexInt32 => Some(value.Anonymous.UInt32Val.into()),
+                EvtVarTypeInt64 | EvtVarTypeUInt64 | EvtVarTypeHexInt64 => Some(value.Anonymous.UInt64Val),
+                _ => u64::from_str_radix(self.text(i)?.trim_start_matches("0x"), 16).ok(),
+            }
         }
     }
 
@@ -255,8 +268,20 @@ impl SaySo {
         let message = self.message(self.origin.clone(), crate::now(), crash);
         let _ = self.reports.change(|reports| {
             // .NET ends the program now, which Windows' log tells as well
-            reports.seen = crate::now() * 1000 + SAME_CRASH;
+            reports.crashed(&catch::this_process());
             reports.add(message);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_stays_here() {
+        let path = r"C:\Windows\System32\ntdll.dll";
+        assert_eq!(record("0xC0000005", "ntdll.dll", path, 4660), "windows-event-log c0000005\nm  ntdll.dll\n1 4660\n");
+        assert_eq!(record("c0000005", "unknown", "unknown", 0x7ff6_1234_5678), "windows-event-log c0000005\n-\n");
     }
 }

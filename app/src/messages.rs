@@ -172,8 +172,12 @@ impl Details {
 impl Message {
     /// False if there is nothing in it.
     pub fn set_note(&mut self, note: &str) -> bool {
-        self.note = Some(cut(note.trim(), MOST_NOTE)).filter(|note| !note.is_empty());
-        self.note.is_some()
+        let note = cut(note.trim(), MOST_NOTE);
+        let has_text = !note.is_empty();
+        if has_text {
+            self.note = Some(note);
+        }
+        has_text
     }
 
     /// What is sent

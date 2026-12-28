@@ -42,9 +42,6 @@ uniffi::setup_scaffolding!();
 
 /// An app that ends sooner than that has probably crashed while it started
 const SHORT_START: Duration = Duration::from_secs(10);
-/// Milliseconds. What the system records so soon after the crate's own note is the end of the same crash: Windows' log is
-/// written by another process, on a fast PC within a second
-const SAME_CRASH: i64 = 5_000;
 
 /// Which app this is, and where its messages go
 #[derive(Debug, Clone)]
@@ -100,7 +97,7 @@ pub enum Posted {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SystemCrash {
     pub at: i64,
-    /// What [`SaySo::origin`] was then
+    /// What [`SaySo::origin`] was then. Windows keeps none, so there it names the process
     pub origin: Vec<u8>,
     pub hang: bool,
     pub record: Vec<u8>,
@@ -181,8 +178,6 @@ pub struct SaySo {
     counting: Kept<Counting>,
     reports: Kept<Reports>,
     collected: Once,
-    /// What was running at the last start
-    last: Option<Origin>,
     /// Whether the last two starts ended within seconds
     in_trouble: bool,
     started_before: bool,
@@ -210,10 +205,12 @@ impl SaySo {
         let (counting, reports) =
             (Kept::<Counting>::new(folder.join("counting.json")), Kept::<Reports>::new(folder.join("reports.json")));
         let started_before = counting.change(|counting| std::mem::replace(&mut counting.started_before, true)).unwrap_or(false);
-        let (short_starts, last) = reports
+        let short_starts = reports
             .change(|reports| {
+                #[cfg(windows)]
+                reports.started(catch::this_process(), origin.text());
                 reports.short_starts = reports.short_starts.saturating_add(1);
-                (reports.short_starts - 1, std::mem::replace(&mut reports.last, origin.text()))
+                reports.short_starts - 1
             })
             .unwrap_or_default();
         let say_so = Arc::new(SaySo {
@@ -235,7 +232,6 @@ impl SaySo {
             reports,
             collected: Once::new(),
             in_trouble: short_starts >= 2,
-            last: Origin::read(&last),
             started_before,
             task_finished: AtomicBool::new(false),
         });
@@ -326,7 +322,8 @@ impl SaySo {
 
     /// True after two starts in a row that failed. Then ask before anything else loads, or the person never gets to answer.
     pub fn should_ask_first(&self) -> bool {
-        // MetricKit tells of a crash within 0.1 s, but nothing says that there was none
+        // MetricKit mostly tells of a crash within 0.1 s, but nothing says that there was none. After a second in all, a person
+        // would take the app for stuck, and it asks a little later instead
         let tries = if cfg!(target_vendor = "apple") { 20 } else { 1 };
         self.in_trouble
             && (0..tries).any(|i| {
@@ -380,33 +377,40 @@ impl SaySo {
             #[cfg(any(target_os = "android", target_os = "linux", windows))]
             let noted = catch::collect(&self.folder);
             #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
-            let noted: Vec<(Origin, i64, Crash)> = vec![];
+            let noted: Vec<(String, Origin, i64, Crash)> = vec![];
 
-            let recorded =
-                self.platform.crashes(self.reports.read().seen).into_iter().map(|SystemCrash { at, origin, hang, record }| {
-                    let crash = read(hang, &record);
-                    // Windows keeps none, but there it was most likely the version that was last started
-                    let last = || self.last.clone().filter(|_| cfg!(windows));
-                    // Without an origin it is from before the app had this crate, and nobody knows from which version
-                    (at, str::from_utf8(&origin).ok().and_then(Origin::read).or_else(last).zip(crash))
-                });
-            let mut recorded: Vec<_> = recorded.collect();
+            let recorded = self.platform.crashes(self.reports.read().seen).into_iter();
+            let recorded: Vec<_> = recorded
+                .map(|SystemCrash { at, origin, hang, record }| {
+                    (at, String::from_utf8(origin).unwrap_or_default(), read(hang, &record))
+                })
+                .collect();
             let _ = self.reports.change(|reports| {
                 reports.drop_drafts();
-                for (origin, at, crash) in noted {
-                    reports.seen = reports.seen.max(at * 1000 + SAME_CRASH);
-                    reports.add(self.message(origin, at, crash));
+                let mut found = vec![];
+                for (_process, origin, at, crash) in noted {
+                    // The log has it too, and says less
+                    #[cfg(windows)]
+                    reports.crashed(&_process);
+                    found.push((at * 1000, origin, crash));
                 }
-                // The oldest first. A sort would add 2 KB to an app's download, and Android keeps 16 per app
-                while let Some(oldest) = (0..recorded.len()).min_by_key(|i| recorded[*i].0) {
-                    let (at, crash) = recorded.swap_remove(oldest);
-                    if at <= reports.seen {
+                let seen = reports.seen;
+                for (at, origin, crash) in recorded {
+                    if at <= seen {
                         continue; // Another process of the app was faster
                     }
-                    reports.seen = at;
-                    if let Some((origin, crash)) = crash {
-                        reports.add(self.message(origin, at / 1000, crash));
+                    reports.seen = reports.seen.max(at);
+                    #[cfg(windows)]
+                    let origin = reports.crashed(&origin).unwrap_or(origin);
+                    // Without an origin it is from before the app had this crate, and nobody knows from which version
+                    if let Some((origin, crash)) = Origin::read(&origin).zip(crash) {
+                        found.push((at, origin, crash));
                     }
+                }
+                // The oldest first. A sort would add 2 KB to an app's download, and Android keeps 16 per app
+                while let Some(oldest) = (0..found.len()).min_by_key(|i| found[*i].0) {
+                    let (at, origin, crash) = found.swap_remove(oldest);
+                    reports.add(self.message(origin, at / 1000, crash));
                 }
             });
         });
@@ -617,6 +621,27 @@ mod tests {
         assert_eq!(waiting.iter().map(|waiting| waiting.message.times).collect::<Vec<_>>(), [1, 2, 1]);
         assert!(waiting.iter().all(|waiting| waiting.message.details.contains(r#""version":"1.3.0""#)));
         fs::remove_dir_all(folder("newest")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_log_adds_what_nobody_noted() {
+        let now = now() * 1000;
+        let logged = |at, function, process: &str| SystemCrash { origin: process.into(), ..hang(at, function) };
+        // The first start's crash, that of the second, which has a note, and that of somebody else
+        let crashes = vec![logged(now - 1000, "a", "1-a"), logged(now + 500, "b", "2-b"), logged(now + 600, "c", "3-c")];
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
+        let (say_so, _) = start("log", fake);
+        for process in ["1-a", "2-b"] {
+            say_so.reports.change(|reports| reports.started(process.into(), "say-so 1.2.0 300 10".into())).unwrap();
+        }
+        let note = format!("say-so 1.2.0 300 10\n{}\npanic-hook panic\n-\n", now / 1000);
+        fs::write(folder("log").join("crash-2-b"), note).unwrap();
+        say_so.collect();
+        let waiting = say_so.reports.read().waiting;
+        assert_eq!(waiting.iter().map(|waiting| waiting.message.kind.as_str()).collect::<Vec<_>>(), ["hang", "panic"]);
+        assert!(waiting[0].message.details.contains(r#""version":"1.2.0""#));
+        fs::remove_dir_all(folder("log")).unwrap();
     }
 
     #[test]

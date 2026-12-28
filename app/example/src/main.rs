@@ -1,5 +1,5 @@
 //! An app in a terminal, on Linux and Windows. Run it with SAY_SO_SERVER set to the address of a server that knows "example" 1.4.0.
-use say_so::{App, Reporting, SaySo};
+use say_so::{App, Report, Reporting, SaySo};
 use std::error::Error;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -30,12 +30,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("(asked before anything else, as the last starts failed)");
     }
     if let Some(report) = say_so.crash_to_ask_about() {
-        println!("The app stopped unexpectedly last time. This report says where:\n{}", report.text);
-        let answer = ask("Send it? yes, no, or yes and a sentence")?;
-        match answer.strip_prefix("yes") {
-            Some(note) => say_so.clone().send_report(&report.id, Some(note.into())),
-            None => say_so.discard_report(&report.id),
-        }
+        println!("The app stopped unexpectedly last time. This report says where:");
+        ask_to_send(&say_so, &report, "Send it? yes, no, or yes and a sentence")?;
     }
     say_so.clone().came_to_front();
 
@@ -57,14 +53,25 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("reports", "never") => tell_if_lost(say_so.set_reporting(Reporting::Never)),
             ("problem", text) => {
                 if let Some(report) = say_so.describe_problem(text) {
-                    println!("{}", report.text);
-                    say_so.clone().send_report(&report.id, None);
+                    ask_to_send(&say_so, &report, "Send this? yes or no")?;
                 }
             }
             ("quit", _) => return Ok(()),
             (how, _) => example_library::crash(how),
         }
     }
+}
+
+fn ask_to_send(say_so: &Arc<SaySo>, report: &Report, question: &str) -> io::Result<()> {
+    println!("{}", report.text);
+    match ask(question)?.strip_prefix("yes") {
+        Some(note) => {
+            say_so.clone().send_report(&report.id, Some(note.into()));
+            println!("Sent. To have it deleted, tell us its number: {}", report.id);
+        }
+        None => say_so.discard_report(&report.id),
+    }
+    Ok(())
 }
 
 fn tell_if_lost(is_kept: bool) {

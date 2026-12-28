@@ -64,13 +64,14 @@ library of 168 KB (**m**).
   it was on, so there we don't know.
 - **MetricKit's gaps (**m**).** The process of iOS 16 that writes crash records learns of a new app only when it starts again, so
   the first crashes after installing can be missed there. An overflow of the stack comes without a stack from iOS 16. The records
-  leave out the files' names, so the crate looks them up by UUID among the files that are loaded now.
+  leave out the files' names, so the crate looks them up by UUID among the files that are loaded at the next start.
 - **WinUI ends the app by itself (**m**).** An exception after an `await` on its thread reaches neither .NET's handler nor WinUI's own:
   its message loop [ends the process first](https://github.com/microsoft/microsoft-ui-xaml/issues/5568). The thread's
   `SynchronizationContext` sees it before that. What is put straight into its `DispatcherQueue`, and native faults on that thread, only
   reach Windows' log. That names the instruction for a fault, but only WinUI's own file for an exception.
-- **Windows' log says nothing of the app's version.** The report takes the one that was last started. What the log says within 5
-  seconds of a crash that we noted ourselves is that same crash.
+- **Windows' log has the crashes of all programs and all accounts, and doesn't tell the app's version.** So each start writes down its
+  process number, when that was created, and the version. Only a crash of such a process is ours, and only if we haven't noted it
+  ourselves. This list stays on the device. For a call to nowhere, the log has the address itself, which is left out.
 - **Hangs.** iOS 16 delivered one at once, iOS 27 and macOS nothing within a minute or at the next start (**m**). Windows and Linux record no
   position. There a thread of ours would ask the screen's thread for a sign of life every 5 seconds while the app is in front,
   and note its stack after 5 without an answer. That comes last, once its battery cost is measured.

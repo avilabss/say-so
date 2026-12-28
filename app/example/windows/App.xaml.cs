@@ -52,7 +52,7 @@ public partial class App : Application
         {
             var report = await Task.Run(() => SaySo.CrashToAskAbout());
             ShowCountQuestion();
-            if (report != null) await ShowReport("The app stopped unexpectedly last time", report);
+            if (report != null) await ShowReport("The app stopped unexpectedly last time", report, isCrash: true);
         });
     }
 
@@ -129,11 +129,17 @@ public partial class App : Application
         ShowCountQuestion();
     }
 
-    private async Task ShowReport(string title, Report report)
+    /// <summary>Shows all that would be sent.</summary>
+    private async Task ShowReport(string title, Report report, bool isCrash)
     {
         var note = new TextBox { PlaceholderText = "Add a sentence, if you like" };
         var always = new CheckBox { Content = "Always send reports from now on" };
-        var content = new StackPanel { Spacing = 8, Children = { note, always } };
+        var content = new StackPanel { Spacing = 8 };
+        if (isCrash)
+        {
+            content.Children.Add(note);
+            content.Children.Add(always);
+        }
         Text(content, report.Text);
         if (!await Ask(title, content, "Send", "Don't send"))
         {
@@ -151,9 +157,9 @@ public partial class App : Application
         var note = new TextBox { PlaceholderText = "What went wrong?" };
         var content = new StackPanel { Spacing = 8, Children = { note } };
         Text(content, "We can't reply, because we don't know who you are.");
-        if (await Ask("Report a problem", content, "Send", "Cancel") && SaySo.DescribeProblem(note.Text) is { } report)
+        if (await Ask("Report a problem", content, "Next", "Cancel") && SaySo.DescribeProblem(note.Text) is { } report)
         {
-            SaySo.SendReport(report.Id, null);
+            await ShowReport("This would be sent", report, isCrash: false);
         }
     }
 

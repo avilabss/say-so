@@ -2,10 +2,23 @@
 use super::*;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut, read_unaligned};
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, WriteFile};
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, RtlPcToFileHeader};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+/// Its number, and when it was created: Windows gives the numbers out again.
+pub fn process_name(number: u64, created: u64) -> String {
+    format!("{number:x}-{created:x}")
+}
+
+pub fn this_process() -> String {
+    let mut times = [FILETIME::default(); 4];
+    let [created, ended, in_system, in_program] = &mut times;
+    // SAFETY: fills in the four, and this process may always be asked
+    unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, in_system, in_program) };
+    process_name(std::process::id().into(), u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
 
 /// A path as Windows takes it, with a zero at its end
 pub type Path0 = Vec<u16>;
@@ -78,12 +91,14 @@ impl Image {
         let start = start as u64;
         // SAFETY: Windows has checked the headers and keeps them in memory with the file, and all here is within its size
         let number = |at: u32| unsafe { read_unaligned((start + u64::from(at)) as *const u32) };
-        // From here on as in "PE Format" in Microsoft's documentation
+        // From here on as in "PE Format" in Microsoft's documentation, with its names. At 0x3c is where the signature is, and
+        // the optional header starts 24 bytes behind that
         let optional = number(0x3c) + 24;
-        let size = number(optional + 56);
-        let is_64 = number(optional) & 0xffff == 0x20b;
-        let directory = optional + if is_64 { 112 } else { 96 } + 6 * 8; // The 7th of them is for debuggers
+        let size = number(optional + 56); // SizeOfImage
+        let is_64 = number(optional) & 0xffff == 0x20b; // Magic: PE32+
+        let directory = optional + if is_64 { 112 } else { 96 } + 6 * 8; // Data Directories: the 7th, Debug, of 8 bytes each
         let (entries, len) = (number(directory), number(directory + 4));
+        // Debug Directory, of 28 bytes each: Type, SizeOfData and AddressOfRawData. Type 2 is CodeView, which names the PDB
         let pdb = (entries..entries.saturating_add(len)).step_by(28).find_map(|entry| {
             let (kind, len, at) = (number(entry + 12), number(entry + 16), number(entry + 20));
             let is_inside = len > 24 && at.checked_add(len).is_some_and(|end| end <= size);

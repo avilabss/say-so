@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 /// Whoever crashes more often than that before answering has told enough
 const MOST_WAITING: usize = 3;
 const DAYS_KEPT: Day = 30;
+/// Of an app that runs several times at once, one process may go on for long while others come and go
+#[cfg(any(windows, test))]
+const STARTS_KEPT: usize = 32;
 
 /// What the person chose for reports of crashes
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -23,8 +26,9 @@ pub struct Reports {
     pub reporting: Reporting,
     /// When the newest crash that the system recorded and we have seen was, in milliseconds since 1970
     pub seen: i64,
-    /// What was running at the last start, as [`crate::Origin`] writes it. Windows' log doesn't tell
-    pub last: String,
+    /// For Windows, whose log has the crashes of all programs and all accounts, and doesn't tell the app's version
+    #[cfg(any(windows, test))]
+    starts: Vec<Start>,
     /// Starts in a row that ended within seconds
     pub short_starts: u8,
     pub waiting: Vec<Waiting>,
@@ -32,11 +36,34 @@ pub struct Reports {
     stopped_at: Option<i64>,
 }
 
+/// A process of this app, whose crash is not known. Never sent
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Start {
+    process: String,
+    /// As [`crate::Origin`] writes it
+    origin: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Waiting {
     /// May be sent, and so doesn't change any more
     pub approved: bool,
     pub message: Message,
+}
+
+#[cfg(any(windows, test))]
+impl Reports {
+    pub fn started(&mut self, process: String, origin: String) {
+        self.starts.push(Start { process, origin });
+        self.starts.drain(..self.starts.len().saturating_sub(STARTS_KEPT));
+    }
+
+    /// What was running in a process that crashed. None if it isn't ours, or this was asked before: then the crash is known.
+    pub fn crashed(&mut self, process: &str) -> Option<String> {
+        let start = self.starts.iter().position(|start| start.process == process)?;
+        Some(self.starts.remove(start).origin)
+    }
 }
 
 impl Reports {
@@ -217,9 +244,23 @@ mod tests {
         reports.draft(crash("a", "problem"));
         reports.draft(crash("b", "problem"));
         assert_eq!((reports.waiting.len(), reports.due(NOW).len(), reports.undecided()), (1, 0, None));
-        reports.approve("b", None);
+        reports.waiting[0].message.set_note("It is stuck");
+        reports.approve("b", Some(""));
         reports.drop_drafts();
-        assert_eq!(ids(reports.due(NOW)), ["b"]);
+        let due = reports.due(NOW);
+        assert_eq!((due[0].id.as_str(), due[0].note.as_deref()), ("b", Some("It is stuck")), "no more to say, but not less");
+    }
+
+    #[test]
+    fn a_crash_counts_once_and_only_in_our_own_processes() {
+        let mut reports = Reports::default();
+        for i in 0..=STARTS_KEPT {
+            reports.started(format!("{i}-a"), format!("version {i}"));
+        }
+        assert_eq!(reports.crashed("0-a"), None, "too long ago");
+        assert_eq!(reports.crashed("1-b"), None, "the same number, but another process");
+        assert_eq!(reports.crashed("1-a").as_deref(), Some("version 1"));
+        assert_eq!(reports.crashed("1-a"), None);
     }
 
     #[test]

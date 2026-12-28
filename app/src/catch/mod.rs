@@ -4,8 +4,9 @@
 #[cfg_attr(not(windows), path = "elf.rs")]
 mod system;
 
+pub use system::this_process;
 #[cfg(windows)]
-pub use system::module_at;
+pub use system::{module_at, process_name};
 
 use crate::messages::{Crash, MOST_MODULES, MOST_PLACES};
 use crate::{Origin, note};
@@ -17,7 +18,7 @@ use std::fmt::{Arguments, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fs, panic, process};
+use std::{fs, panic};
 use system::{Path0, find_modules, look_at, path0, write_file};
 
 /// 64 modules at up to 197 bytes, 128 places at up to 25 and the first lines at up to 160 make 16 KB, so nothing is ever cut
@@ -60,7 +61,7 @@ impl Write for Note {
 /// Notes Rust's panics, and on Linux and Windows the faults of all code. Android notes those itself.
 pub fn install(folder: &Path, origin: &Origin) {
     let program = std::env::current_exe().ok().and_then(|path| Some(path.file_name()?.to_str()?.to_owned()));
-    let Some(file) = path0(folder.join(format!("crash-{}", process::id()))) else { return };
+    let Some(file) = path0(folder.join(format!("crash-{}", this_process()))) else { return };
     if READY.set(Ready { file, origin: origin.text(), program: program.unwrap_or_default() }).is_err() {
         return; // Once is enough
     }
@@ -136,22 +137,23 @@ impl Note {
     }
 }
 
-/// What earlier processes noted, with the second in which it happened. Takes the files away.
-pub fn collect(folder: &Path) -> Vec<(Origin, i64, Crash)> {
+/// What earlier processes noted: which process, what was running, in which second, and the crash. Takes the files away.
+pub fn collect(folder: &Path) -> Vec<(String, Origin, i64, Crash)> {
     let mut found = vec![];
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if file.file_name().as_encoded_bytes().starts_with(b"crash-") {
+        let name = file.file_name();
+        if let Some(process) = name.to_str().and_then(|name| name.strip_prefix("crash-")) {
             let text = fs::read_to_string(file.path());
             // One that can't be removed would be reported at every start
             if fs::remove_file(file.path()).is_ok() {
-                found.extend(text.ok().and_then(|text| read(&text)));
+                found.extend(text.ok().and_then(|text| read(process, &text)));
             }
         }
     }
     found
 }
 
-fn read(text: &str) -> Option<(Origin, i64, Crash)> {
+fn read(process: &str, text: &str) -> Option<(String, Origin, i64, Crash)> {
     let mut lines = text.lines();
-    Some((Origin::read(lines.next()?)?, lines.next()?.parse().ok()?, note::read(lines)?))
+    Some((process.into(), Origin::read(lines.next()?)?, lines.next()?.parse().ok()?, note::read(lines)?))
 }

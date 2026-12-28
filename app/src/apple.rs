@@ -1,9 +1,9 @@
 //! What MetricKit tells of on iPhone, iPad and Mac. It does so on its own thread and whenever it likes, mostly right after the start.
 use crate::messages::{Crash, Mistake, Place, kind_of, version};
 use crate::{Origin, SaySo, aside};
-use std::ffi::CStr;
+use std::ffi::{CStr, c_void};
 use std::ptr::read_unaligned;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 
 /// A crash or hang of an earlier start
 #[derive(Debug, Clone)]
@@ -35,11 +35,11 @@ pub struct Offset {
 impl SaySo {
     pub fn recorded(self: Arc<Self>, recorded: Recorded) {
         let mut crash = Crash { source: "metrickit".into(), kind: kind_of(&recorded.what), ..Default::default() };
-        let names = names();
+        watch_files();
         let mut place = |place: Offset| {
             let id = place.file.replace('-', "").to_ascii_lowercase();
-            let name = names.iter().find(|(known, _)| *known == id).map_or("", |(_, name)| name);
-            Some(Place::code((!id.is_empty()).then(|| crash.module(&id, name))??, place.at))
+            let name = name_of(&id).unwrap_or_default();
+            Some(Place::code((!id.is_empty()).then(|| crash.module(&id, &name))??, place.at))
         };
         let stack = recorded.stack.into_iter().map(|at| place(at).unwrap_or(Place::named("", None))).collect();
         crash.errors.push(Mistake { kind: recorded.what, stack });
@@ -55,17 +55,34 @@ impl SaySo {
     }
 }
 
-/// The UUIDs and names of the files loaded now, as MetricKit leaves out the names. Those of the system stay the same until it
-/// is updated.
-fn names() -> Vec<(String, String)> {
-    (0.._dyld_image_count())
-        .filter_map(|i| {
-            let (header, path) = (_dyld_get_image_header(i), _dyld_get_image_name(i));
-            // SAFETY: dyld gives null for one that is gone, and an app's own files and the system's are never unloaded
-            let path = (!path.is_null()).then(|| unsafe { CStr::from_ptr(path) })?;
-            Some((unsafe { uuid_of(header) }?, path.to_string_lossy().into_owned()))
-        })
-        .collect()
+/// The UUIDs and paths of the files loaded since [`watch_files`], as MetricKit leaves out the names. Those of the system stay the
+/// same until it is updated.
+static FILES: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
+
+/// Has dyld tell of each file that is loaded now or later. To go through its list instead isn't safe, as another thread may just
+/// be unloading one.
+fn watch_files() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| _dyld_register_func_for_add_image(loaded));
+}
+
+extern "C" fn loaded(header: *const u8, _moved_by: isize) {
+    // SAFETY: only numbers and pointers, which may be zero
+    let mut file: libc::Dl_info = unsafe { std::mem::zeroed() };
+    // SAFETY: dyld keeps the file in memory until this returns
+    let (id, is_found) = unsafe { (uuid_of(header), libc::dladdr(header.cast::<c_void>(), &mut file) != 0) };
+    let Some(id) = id.filter(|_| is_found && !file.dli_fname.is_null()) else { return };
+    // SAFETY: as above
+    let path = unsafe { CStr::from_ptr(file.dli_fname) }.to_string_lossy().into_owned();
+    if let Ok(mut files) = FILES.lock()
+        && !files.iter().any(|(known, _)| *known == id)
+    {
+        files.push((id, path));
+    }
+}
+
+fn name_of(id: &str) -> Option<String> {
+    FILES.lock().ok()?.iter().find(|(known, _)| known == id).map(|(_, path)| path.clone())
 }
 
 /// `header` is null or the start of a loaded 64-bit program file.
@@ -90,18 +107,17 @@ unsafe fn uuid_of(header: *const u8) -> Option<String> {
 }
 
 unsafe extern "C" {
-    safe fn _dyld_image_count() -> u32;
-    safe fn _dyld_get_image_header(index: u32) -> *const u8;
-    safe fn _dyld_get_image_name(index: u32) -> *const std::ffi::c_char;
+    safe fn _dyld_register_func_for_add_image(function: extern "C" fn(*const u8, isize));
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn loaded_files_have_an_id_and_a_name() {
-        let names = super::names();
+        super::watch_files();
+        let files = super::FILES.lock().unwrap();
         let program = std::env::current_exe().unwrap();
-        assert!(names.iter().any(|(id, path)| id.len() == 32 && path.ends_with(program.file_name().unwrap().to_str().unwrap())));
-        assert!(names.iter().any(|(_, path)| path.ends_with("libSystem.B.dylib")));
+        assert!(files.iter().any(|(id, path)| id.len() == 32 && path.ends_with(program.file_name().unwrap().to_str().unwrap())));
+        assert!(files.iter().any(|(_, path)| path.ends_with("libSystem.B.dylib")));
     }
 }

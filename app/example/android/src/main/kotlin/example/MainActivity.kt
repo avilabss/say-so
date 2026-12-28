@@ -75,7 +75,7 @@ class MainActivity : Activity() {
                 val report = saySo.crashToAskAbout()
                 runOnUiThread {
                     showCountQuestion()
-                    if (report != null) showReport("The app stopped unexpectedly last time", report)
+                    if (report != null) showReport("The app stopped unexpectedly last time", report, isCrash = true)
                 }
             }
             false
@@ -106,15 +106,18 @@ class MainActivity : Activity() {
         showCountQuestion()
     }
 
-    private fun showReport(title: String, report: Report) {
+    /** Shows all that would be sent. */
+    private fun showReport(title: String, report: Report, isCrash: Boolean) {
         val note = EditText(this).apply { hint = "Add a sentence, if you like" }
         val always = CheckBox(this).apply { text = "Always send reports from now on" }
         AlertDialog.Builder(this)
             .setTitle(title)
             .setView(ScrollView(this).apply {
                 addView(column().apply {
-                    addView(note)
-                    addView(always)
+                    if (isCrash) {
+                        addView(note)
+                        addView(always)
+                    }
                     text(report.text)
                 })
             })
@@ -133,7 +136,9 @@ class MainActivity : Activity() {
             .setTitle("Report a problem")
             .setMessage("We can't reply, because we don't know who you are.")
             .setView(note)
-            .setPositiveButton("Send") { _, _ -> saySo.describeProblem(note.text.toString())?.let { saySo.sendReport(it.id, null) } }
+            .setPositiveButton("Next") { _, _ ->
+                saySo.describeProblem(note.text.toString())?.let { showReport("This would be sent", it, isCrash = false) }
+            }
             .show()
     }
 

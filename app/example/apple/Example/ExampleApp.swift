@@ -20,10 +20,11 @@ struct ContentView: View {
     /// Not there yet in the first picture
     @State private var saySo: SaySo?
     @State private var asksToCount = false
-    @State private var report: SaySoReport?
-    @State private var note = ""
+    @State private var question: Question?
     @State private var problem = ""
     @State private var told: String?
+    /// To tell once the question is gone, as only one of the two can show
+    @State private var tellNext: String?
     @State private var elsewhere = false
 
     var body: some View {
@@ -37,7 +38,9 @@ struct ContentView: View {
         .task { saySo = await ExampleApp.starting.value; saySo?.cameToFront(); await look() }
         .onReceive(NotificationCenter.default.publisher(for: .saySoCrash)) { _ in Task { await look() } }
         .onChange(of: phase) { phase in if phase == .active { saySo?.cameToFront() } }
-        .sheet(item: $report) { report in question(report) }
+        .sheet(item: $question, onDismiss: { told = tellNext; tellNext = nil }) { question in
+            ReportQuestion(question: question) { answer($0, note: $1) }
+        }
         .alert(told ?? "", isPresented: Binding { told != nil } set: { _ in told = nil }) {}
     }
 
@@ -46,7 +49,7 @@ struct ContentView: View {
         guard let saySo else { return }
         asksToCount = saySo.shouldAskToCount()
         let found = await Task.detached { saySo.crashToAskAbout() }.value
-        if report == nil { report = found }
+        if question == nil, let found { question = Question(report: found, isCrash: true) }
     }
 
     private var countQuestion: some View {
@@ -83,7 +86,7 @@ struct ContentView: View {
             TextField("What went wrong? We can't reply, because we don't know who you are", text: $problem)
             Button("Report a problem") {
                 guard let report = saySo?.describeProblem(note: problem) else { return }
-                saySo?.sendReport(id: report.id, note: nil)
+                question = Question(report: report, isCrash: false)
                 problem = ""
             }
         }
@@ -104,33 +107,56 @@ struct ContentView: View {
         if elsewhere { Thread.detachNewThread(how) } else { how() }
     }
 
-    private func question(_ report: SaySoReport) -> some View {
+    private func answer(_ answer: ReportQuestion.Answer, note: String) {
+        guard let id = question?.report.id else { return }
+        question = nil
+        if answer == .no {
+            saySo?.discardReport(id: id)
+            return
+        }
+        let isKept = answer == .yes || saySo?.setReporting(reporting: .always) == true
+        saySo?.sendReport(id: id, note: note.isEmpty ? nil : note)
+        tellNext = "Sent. To have it deleted, tell us its number:\n\(id)" + (isKept ? "" : "\n\(Self.lost)")
+    }
+
+    private static let lost = "Your choice couldn't be saved. Is the storage full?"
+
+    private func tellIfLost(_ isKept: Bool?) {
+        if isKept == false { told = Self.lost }
+    }
+}
+
+struct Question: Identifiable {
+    let report: SaySoReport
+    /// Or else a problem that the person has just described
+    let isCrash: Bool
+    var id: String { report.id }
+}
+
+/// Shows all that would be sent. A new one for each report, so that a note never ends up with another.
+struct ReportQuestion: View {
+    enum Answer { case yes, always, no }
+
+    let question: Question
+    let onAnswer: (Answer, String) -> Void
+    @State private var note = ""
+
+    var body: some View {
         VStack {
-            Text("The app stopped unexpectedly last time").font(.headline)
-            TextField("Add a sentence, if you like", text: $note)
-            ScrollView { Text(report.text).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading) }
-            Button("Send") { send(report, always: false) }
-            Button("Always send") { send(report, always: true) }
-            Button("Don't send", role: .cancel) { saySo?.discardReport(id: report.id); self.report = nil }
+            Text(question.isCrash ? "The app stopped unexpectedly last time" : "This would be sent").font(.headline)
+            if question.isCrash { TextField("Add a sentence, if you like", text: $note) }
+            ScrollView {
+                Text(question.report.text).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button("Send") { onAnswer(.yes, note) }
+            if question.isCrash { Button("Always send") { onAnswer(.always, note) } }
+            Button("Don't send", role: .cancel) { onAnswer(.no, "") }
         }
         .padding()
         .frame(minHeight: 400)
         .interactiveDismissDisabled()
     }
-
-    private func send(_ report: SaySoReport, always: Bool) {
-        if always { tellIfLost(saySo?.setReporting(reporting: .always)) }
-        saySo?.sendReport(id: report.id, note: note.isEmpty ? nil : note)
-        note = ""
-        self.report = nil
-    }
-
-    private func tellIfLost(_ isKept: Bool?) {
-        if isKept == false { told = "That couldn't be saved. Is the storage full?" }
-    }
 }
-
-extension SaySoReport: Identifiable {}
 
 @inline(never)
 private func readsBehindTheEnd(_ numbers: [Int]) -> Int { numbers[3] }
