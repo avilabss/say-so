@@ -107,16 +107,19 @@ struct ContentView: View {
         if elsewhere { Thread.detachNewThread(how) } else { how() }
     }
 
-    private func answer(_ answer: ReportQuestion.Answer, note: String) {
-        guard let id = question?.report.id else { return }
-        question = nil
+    /// False if that couldn't be saved. Then the question stays, for another try.
+    private func answer(_ answer: ReportQuestion.Answer, note: String) -> Bool {
+        guard let saySo, let id = question?.report.id else { return true }
         if answer == .no {
-            saySo?.discardReport(id: id)
-            return
+            saySo.discardReport(id: id)
+            question = nil
+            return true
         }
-        let isKept = answer == .yes || saySo?.setReporting(reporting: .always) == true
-        saySo?.sendReport(id: id, note: note.isEmpty ? nil : note)
+        let isKept = answer == .yes || saySo.setReporting(reporting: .always)
+        guard saySo.sendReport(id: id, note: note) else { return false }
+        question = nil
         tellNext = "Sent. To have it deleted, tell us its number:\n\(id)" + (isKept ? "" : "\n\(Self.lost)")
+        return true
     }
 
     private static let lost = "Your choice couldn't be saved. Is the storage full?"
@@ -138,8 +141,9 @@ struct ReportQuestion: View {
     enum Answer { case yes, always, no }
 
     let question: Question
-    let onAnswer: (Answer, String) -> Void
+    let onAnswer: (Answer, String) -> Bool
     @State private var note = ""
+    @State private var isLost = false
 
     var body: some View {
         VStack {
@@ -148,9 +152,10 @@ struct ReportQuestion: View {
             ScrollView {
                 Text(question.report.text).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button("Send") { onAnswer(.yes, note) }
-            if question.isCrash { Button("Always send") { onAnswer(.always, note) } }
-            Button("Don't send", role: .cancel) { onAnswer(.no, "") }
+            if isLost { Text("That couldn't be saved. Is the storage full?") }
+            Button("Send") { isLost = !onAnswer(.yes, note) }
+            if question.isCrash { Button("Always send") { isLost = !onAnswer(.always, note) } }
+            Button("Don't send", role: .cancel) { isLost = !onAnswer(.no, "") }
         }
         .padding()
         .frame(minHeight: 400)

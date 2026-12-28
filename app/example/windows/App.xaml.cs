@@ -130,9 +130,9 @@ public partial class App : Application
     }
 
     /// <summary>Shows all that would be sent.</summary>
-    private async Task ShowReport(string title, Report report, bool isCrash)
+    private async Task ShowReport(string title, Report report, bool isCrash, string written = "")
     {
-        var note = new TextBox { PlaceholderText = "Add a sentence, if you like" };
+        var note = new TextBox { PlaceholderText = "Add a sentence, if you like", Text = written };
         var always = new CheckBox { Content = "Always send reports from now on" };
         var content = new StackPanel { Spacing = 8 };
         if (isCrash)
@@ -147,7 +147,11 @@ public partial class App : Application
             return;
         }
         var isKept = always.IsChecked != true || SaySo.SetReporting(Reporting.Always);
-        SaySo.SendReport(report.Id, string.IsNullOrWhiteSpace(note.Text) ? null : note.Text);
+        if (!SaySo.SendReport(report.Id, note.Text))
+        {
+            await ShowReport("That couldn't be saved. Is the disk full?", report, isCrash, note.Text);
+            return;
+        }
         if (!isKept) await TellLost();
         await Tell("Sent", $"To have it deleted, tell us its number:\n{report.Id}");
     }

@@ -107,8 +107,8 @@ class MainActivity : Activity() {
     }
 
     /** Shows all that would be sent. */
-    private fun showReport(title: String, report: Report, isCrash: Boolean) {
-        val note = EditText(this).apply { hint = "Add a sentence, if you like" }
+    private fun showReport(title: String, report: Report, isCrash: Boolean, written: String = "") {
+        val note = EditText(this).apply { hint = "Add a sentence, if you like"; setText(written) }
         val always = CheckBox(this).apply { text = "Always send reports from now on" }
         AlertDialog.Builder(this)
             .setTitle(title)
@@ -124,8 +124,11 @@ class MainActivity : Activity() {
             .setNegativeButton("Don't send") { _, _ -> saySo.discardReport(report.id) }
             .setPositiveButton("Send") { _, _ ->
                 if (always.isChecked) tellIfLost(saySo.setReporting(Reporting.ALWAYS))
-                saySo.sendReport(report.id, note.text.toString().ifBlank { null })
-                tell("Sent", "To have it deleted, tell us its number:\n${report.id}")
+                if (saySo.sendReport(report.id, note.text.toString())) {
+                    tell("Sent", "To have it deleted, tell us its number:\n${report.id}")
+                } else {
+                    showReport("That couldn't be saved. Is the storage full?", report, isCrash, note.text.toString())
+                }
             }
             .show()
     }

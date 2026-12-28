@@ -33,7 +33,7 @@ use reports::Reports;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
@@ -212,6 +212,8 @@ impl SaySo {
             .change(|reports| {
                 #[cfg(windows)]
                 reports.started(catch::this_process(), origin.text());
+                // Versions before the first release kept described problems here that nobody had agreed to send
+                reports.waiting.retain(|waiting| waiting.approved || waiting.message.kind != "problem");
                 reports.short_starts = reports.short_starts.saturating_add(1);
                 reports.short_starts - 1
             })
@@ -336,17 +338,24 @@ impl SaySo {
             })
     }
 
-    /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`].
-    pub fn send_report(self: Arc<Self>, id: &str, note: Option<String>) {
+    /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`]. False if that couldn't be
+    /// written down, such as on a full disk. Then nothing is sent, and it can be tried again.
+    pub fn send_report(self: Arc<Self>, id: &str, note: Option<String>) -> bool {
         let draft = self.take_draft(id);
-        let _ = self.reports.change(|reports| match draft {
+        let result = self.reports.change(|reports| match draft.clone() {
             Some(mut draft) => {
                 draft.set_note(note.as_deref().unwrap_or_default());
                 reports.add_problem(draft);
             }
             None => reports.approve(id, note.as_deref()),
         });
-        aside(move || self.send_reports());
+        let is_kept = result.is_ok();
+        if is_kept {
+            aside(move || self.send_reports());
+        } else {
+            self.drafts().extend(draft);
+        }
+        is_kept
     }
 
     pub fn discard_report(&self, id: &str) {
@@ -362,7 +371,7 @@ impl SaySo {
             return None;
         }
         let report = shown(&message);
-        self.drafts.lock().unwrap_or_else(PoisonError::into_inner).push(message);
+        self.drafts().push(message);
         Some(report)
     }
 
@@ -383,8 +392,12 @@ impl SaySo {
 }
 
 impl SaySo {
+    fn drafts(&self) -> MutexGuard<'_, Vec<Message>> {
+        self.drafts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn take_draft(&self, id: &str) -> Option<Message> {
-        let mut drafts = self.drafts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut drafts = self.drafts();
         let draft = drafts.iter().position(|draft| draft.id == id)?;
         Some(drafts.remove(draft))
     }
@@ -392,9 +405,10 @@ impl SaySo {
     /// Makes reports of what happened before this start.
     fn collect(&self) {
         self.collected.call_once(|| {
-            // Another process may have taken a note away and not yet said so, while the log still has that crash
+            // Another process may have taken a note away and not yet said so, while the log still has that crash. Without the
+            // lock, all stays where it is until the next start
             #[cfg(windows)]
-            let _alone = lock(self.folder.join("collecting.lock"));
+            let Ok(_alone) = lock(self.folder.join("collecting.lock")) else { return };
             #[cfg(any(target_os = "android", target_os = "linux", windows))]
             let noted = catch::collect(&self.folder);
             #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
@@ -652,10 +666,15 @@ mod tests {
         let (other, _) = start("draft", fake());
         other.collect();
         say_so.discard_report(&third.id);
+        // A folder in its place, so that it can't be written
+        let new = folder("draft").join("reports.new");
+        fs::create_dir(&new).unwrap();
+        assert!(!say_so.clone().send_report(&first.id, None), "it says so, and can be tried again");
+        fs::remove_dir(new).unwrap();
         say_so.send_reports();
         assert!(say_so.reports.read().waiting.is_empty());
         for (report, note) in [(&first, None), (&second, Some(String::new())), (&third, None)] {
-            say_so.clone().send_report(&report.id, note);
+            assert!(say_so.clone().send_report(&report.id, note));
         }
         let waiting = say_so.reports.read().waiting;
         let notes = waiting.iter().map(|waiting| (waiting.approved, waiting.message.note.as_deref().unwrap()));
@@ -665,6 +684,23 @@ mod tests {
             thread::yield_now();
         }
         fs::remove_dir_all(folder("draft")).unwrap();
+    }
+
+    #[test]
+    fn a_problem_without_a_yes_from_an_earlier_version_is_never_sent() {
+        fs::create_dir_all(folder("earlier")).unwrap();
+        let waiting = |id, approved| {
+            format!(
+                r#"{{"approved":{approved},"message":{{"id":"{id}","kind":"problem","day":"2026-12-27","times":1,"note":"x","details":""}}}}"#
+            )
+        };
+        let text = format!(r#"{{"reporting":"Always","waiting":[{},{}]}}"#, waiting("a", false), waiting("b", true));
+        fs::write(folder("earlier").join("reports.json"), text).unwrap();
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes: vec![] };
+        let (say_so, _) = start("earlier", fake);
+        let waiting = say_so.reports.read().waiting;
+        assert_eq!(waiting.iter().map(|waiting| waiting.message.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        fs::remove_dir_all(folder("earlier")).unwrap();
     }
 
     #[cfg(windows)]

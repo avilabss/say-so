@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{}", report.text);
         let answer = ask("Send it? yes, no, or yes and a sentence")?;
         match answer.split_once(' ').unwrap_or((&answer, "")) {
-            ("yes", note) => send(&say_so, &report, Some(note.into())),
+            ("yes", note) => send(&say_so, &report, Some(note.into()))?,
             _ => say_so.discard_report(&report.id),
         }
     }
@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if let Some(report) = say_so.describe_problem(text) {
                     println!("{}", report.text);
                     match ask("Send this? yes or no")?.as_str() {
-                        "yes" => send(&say_so, &report, None),
+                        "yes" => send(&say_so, &report, None)?,
                         _ => say_so.discard_report(&report.id),
                     }
                 }
@@ -71,9 +71,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn send(say_so: &Arc<SaySo>, report: &Report, note: Option<String>) {
-    say_so.clone().send_report(&report.id, note);
+fn send(say_so: &Arc<SaySo>, report: &Report, note: Option<String>) -> io::Result<()> {
+    while !say_so.clone().send_report(&report.id, note.clone()) {
+        if ask("That couldn't be saved. Is the disk full? Try again? yes or no")? != "yes" {
+            say_so.discard_report(&report.id);
+            return Ok(());
+        }
+    }
     println!("Sent. To have it deleted, tell us its number: {}", report.id);
+    Ok(())
 }
 
 fn tell_if_lost(is_kept: bool) {

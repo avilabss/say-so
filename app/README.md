@@ -11,7 +11,7 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
 5. **Ask about a crash:** show `crash_to_ask_about`, then `send_report` or `discard_report`. If `should_ask_first` is true, the last two
    starts failed, so ask before the rest of the app loads.
 6. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
-   (`describe_problem`, show it, `send_report`). If saving a choice returns false, say so.
+   (`describe_problem`, show it, `send_report`). If saving a choice or `send_report` returns false, say so.
 
 The wording is in [docs/design.md](../docs/design.md#the-questions). [`example/`](example) does all of this, in a terminal and with the screens of Android, Apple and Windows.
 
