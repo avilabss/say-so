@@ -55,8 +55,8 @@ class MainActivity : Activity() {
         }
         page.section("Settings") {
             button("What is counted") { tell("Sent once a day", saySo.exampleCount()) }
-            button("Counting on or off") { saySo.setCounts(saySo.counts() != true); tell("Counting", "${saySo.counts()}") }
-            for (choice in Reporting.entries) button("Reports: $choice") { saySo.setReporting(choice) }
+            button("Counting on or off") { tellIfLost(saySo.setCounts(saySo.counts() != true)); tell("Counting", "${saySo.counts()}") }
+            for (choice in Reporting.entries) button("Reports: $choice") { tellIfLost(saySo.setReporting(choice)) }
             button("Report a problem") { askForProblem() }
         }
         page.section("Crash") {
@@ -82,12 +82,16 @@ class MainActivity : Activity() {
         throw UnsupportedOperationException("while opening $name", cause)
     }
 
+    private fun tellIfLost(isKept: Boolean) {
+        if (!isKept) tell("That couldn't be saved", "Is the storage full?")
+    }
+
     private fun showCountQuestion() {
         countQuestion.visibility = if (saySo.shouldAskToCount()) LinearLayout.VISIBLE else LinearLayout.GONE
     }
 
     private fun answerCount(yes: Boolean) {
-        saySo.setCounts(yes)
+        tellIfLost(saySo.setCounts(yes))
         showCountQuestion()
     }
 
@@ -105,7 +109,7 @@ class MainActivity : Activity() {
             })
             .setNegativeButton("Don't send") { _, _ -> saySo.discardReport(report.id) }
             .setPositiveButton("Send") { _, _ ->
-                if (always.isChecked) saySo.setReporting(Reporting.ALWAYS)
+                if (always.isChecked) tellIfLost(saySo.setReporting(Reporting.ALWAYS))
                 saySo.sendReport(report.id, note.text.toString().ifBlank { null })
                 tell("Sent", "To have it deleted, tell us its number:\n${report.id}")
             }

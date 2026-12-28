@@ -45,11 +45,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 say_so.used(&line);
                 say_so.finished_a_task();
             }
-            ("count", answer) => say_so.clone().set_counts(answer == "yes"),
+            ("count", answer) => tell_if_lost(say_so.clone().set_counts(answer == "yes")),
             ("example", _) => println!("{}", say_so.example_count()),
-            ("reports", "ask") => say_so.set_reporting(Reporting::Ask),
-            ("reports", "always") => say_so.set_reporting(Reporting::Always),
-            ("reports", "never") => say_so.set_reporting(Reporting::Never),
+            ("reports", "ask") => tell_if_lost(say_so.set_reporting(Reporting::Ask)),
+            ("reports", "always") => tell_if_lost(say_so.set_reporting(Reporting::Always)),
+            ("reports", "never") => tell_if_lost(say_so.set_reporting(Reporting::Never)),
             ("problem", text) => {
                 if let Some(report) = say_so.describe_problem(text) {
                     println!("{}", report.text);
@@ -59,6 +59,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("quit", _) => return Ok(()),
             (how, _) => example_library::crash(how),
         }
+    }
+}
+
+fn tell_if_lost(is_kept: bool) {
+    if !is_kept {
+        println!("That couldn't be saved. Is the disk full?");
     }
 }
 

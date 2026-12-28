@@ -255,14 +255,11 @@ mod signals {
         let Some(which) = CAUGHT.iter().position(|(known, _)| *known == signal) else { return };
         // SAFETY: the system passes both, and the calls are allowed in a signal
         unsafe {
-            // The unwinder and the loader's list of files may wait for a lock that the failed code holds. Then the alarm ends the app,
-            // after some hundred times as long as this takes
-            let mut others: libc::sigaction = zeroed();
-            libc::sigaction(libc::SIGALRM, &zeroed(), &mut others);
-            let their_alarm = libc::alarm(3);
+            let limit = limit_time();
             note(CAUGHT[which].1, failed(context));
-            libc::alarm(their_alarm);
-            libc::sigaction(libc::SIGALRM, &others, null_mut());
+            if let Some(timer) = limit {
+                libc::syscall(libc::SYS_timer_delete, timer);
+            }
             // Then all goes on as if this had never been here: with the handler from before, or the end of the process
             if let Some(before) = BEFORE.get() {
                 libc::sigaction(signal, &before[which], null_mut());
@@ -272,6 +269,27 @@ mod signals {
                 libc::raise(signal);
             }
         }
+    }
+
+    /// The unwinder and the loader's list of files may wait for a lock that the failed code holds. Then this ends the app, after
+    /// some hundred times as long as noting takes. With a timer of its own, as the app may use `alarm`, and with SIGKILL, as
+    /// it may block all others. Called directly, as only the system's part is sure to be allowed in a signal.
+    unsafe fn limit_time() -> Option<i32> {
+        const SECONDS: libc::time_t = 3;
+        let mut timer = 0_i32;
+        // SAFETY: the system copies what it is given, and writes the timer's number
+        unsafe {
+            let mut end: libc::sigevent = zeroed();
+            end.sigev_notify = libc::SIGEV_SIGNAL;
+            end.sigev_signo = libc::SIGKILL;
+            if libc::syscall(libc::SYS_timer_create, libc::CLOCK_MONOTONIC, &end, &mut timer) != 0 {
+                return None;
+            }
+            let mut once: libc::itimerspec = zeroed();
+            once.it_value.tv_sec = SECONDS;
+            libc::syscall(libc::SYS_timer_settime, timer, 0, &once, null_mut::<libc::itimerspec>());
+        }
+        Some(timer)
     }
 
     unsafe fn failed(context: *mut c_void) -> Option<Failed> {

@@ -11,7 +11,7 @@ One Rust crate, with a small native part per system. So far Linux and Android 8 
 5. **Ask about a crash:** show `crash_to_ask_about`, then `send_report` or `discard_report`. If `should_ask_first` is true, the last two
    starts failed, so ask before anything else loads.
 6. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
-   (`describe_problem`, show it, `send_report`).
+   (`describe_problem`, show it, `send_report`). If saving a choice returns false, say so.
 
 The wording is in [docs/design.md](../docs/design.md#the-questions). [`example/`](example) does all of this, once in a terminal and once on Android.
 
@@ -42,8 +42,8 @@ Add [`android/`](android) to the app's Kotlin sources, and call it in `Applicati
 saySo = startSaySo(this, server = "https://reports.example.org", name = "example")
 ```
 
-It uses `setProcessStateSummary`, so nothing else in the app can. If the app has set a default `java.net.CookieHandler` that keeps cookies for
-this server's address, nothing is sent, as Android would send those along.
+It uses `setProcessStateSummary`, so nothing else in the app can. In an app that sets a default `java.net.CookieHandler`,
+nothing is ever sent, as Android would add the app's cookies.
 
 ## Builds
 

@@ -236,14 +236,15 @@ impl SaySo {
         self.counting.read().allowed
     }
 
-    /// Closing the question is a no. Either answer can be changed at any time.
-    pub fn set_counts(self: Arc<Self>, yes: bool) {
-        if self.counting.change(|counting| counting.allow(yes)).is_err() && !yes {
-            self.counting.forget();
+    /// Closing the question is a no. Either answer can be changed at any time. False if it couldn't be written down, such as on
+    /// a full disk: then say so in the settings. A no still counts until the app ends.
+    pub fn set_counts(self: Arc<Self>, yes: bool) -> bool {
+        if !yes {
+            return self.counting.withdraw(|counting| counting.allow(false)).is_ok();
         }
-        if yes {
-            self.came_to_front();
-        }
+        let is_kept = self.counting.change(|counting| counting.allow(true)).is_ok();
+        self.came_to_front();
+        is_kept
     }
 
     /// Counts a use, if the person said yes. The server has to know the name.
@@ -272,10 +273,13 @@ impl SaySo {
         self.reports.read().reporting
     }
 
-    pub fn set_reporting(&self, reporting: Reporting) {
-        if self.reports.change(|reports| reports.choose(reporting)).is_err() && reporting != Reporting::Always {
-            self.reports.forget();
+    /// False as with [`Self::set_counts`].
+    pub fn set_reporting(&self, reporting: Reporting) -> bool {
+        match reporting {
+            Reporting::Always => self.reports.change(|reports| reports.choose(reporting)),
+            Reporting::Ask | Reporting::Never => self.reports.withdraw(|reports| reports.choose(reporting)),
         }
+        .is_ok()
     }
 
     /// The newest crash that the person hasn't decided about. The first call reads the system's records, which takes some
@@ -338,22 +342,26 @@ impl SaySo {
             #[cfg(not(any(target_os = "android", target_os = "linux")))]
             let noted = vec![];
 
-            let mut recorded = self.platform.crashes(self.reports.read().seen);
-            recorded.sort_by_key(|crash| crash.at);
+            let recorded =
+                self.platform.crashes(self.reports.read().seen).into_iter().map(|SystemCrash { at, origin, hang, record }| {
+                    let crash =
+                        if hang { android::hang(&String::from_utf8_lossy(&record)) } else { android::native_crash(&record) };
+                    // Without an origin it is from before the app had this crate, and nobody knows from which version
+                    (at, str::from_utf8(&origin).ok().and_then(Origin::read).zip(crash))
+                });
+            let mut recorded: Vec<_> = recorded.collect();
+            recorded.sort_by_key(|(at, _)| *at);
             let _ = self.reports.change(|reports| {
                 reports.drop_drafts();
                 for (origin, at, crash) in noted {
                     reports.add(self.message(origin, at, crash));
                 }
-                for SystemCrash { at, origin, hang, record } in recorded {
+                for (at, crash) in recorded {
                     if at <= reports.seen {
                         continue; // Another process of the app was faster
                     }
                     reports.seen = at;
-                    let crash =
-                        if hang { android::hang(&String::from_utf8_lossy(&record)) } else { android::native_crash(&record) };
-                    // Without an origin it is from before the app had this crate, and nobody knows from which version
-                    if let (Some(origin), Some(crash)) = (str::from_utf8(&origin).ok().and_then(Origin::read), crash) {
+                    if let Some((origin, crash)) = crash {
                         reports.add(self.message(origin, at / 1000, crash));
                     }
                 }
@@ -401,7 +409,7 @@ impl SaySo {
             let answer = match asked.message(day, &self.about) {
                 Some(message) => {
                     // Not if that can't be written down: it would be sent again and again
-                    if !self.counting.change(|counting| counting.sending(now)).unwrap_or(false) {
+                    if !self.counting.change(|counting| counting.sending(&asked, now)).unwrap_or(false) {
                         return;
                     }
                     self.post("count", serde_json::to_vec(&message).expect("plain data"))
@@ -540,7 +548,8 @@ mod tests {
     #[test]
     fn the_newest_crashes_stay_and_none_comes_twice() {
         let now = now() * 1000;
-        let crashes: Vec<_> = (0..4).map(|ago| hang(now - ago * 1000, ["a", "b", "c", "d"][ago as usize])).collect(); // As Android gives them
+        // The newest first, as Android gives them
+        let crashes: Vec<_> = ["d", "a", "c", "b", "a"].iter().zip(0..).map(|(name, ago)| hang(now - ago * 1000, name)).collect();
         let fake = || Fake {
             meanwhile: Box::new(|| ()),
             answer: Posted::NotSent,
@@ -553,8 +562,9 @@ mod tests {
         other.collect();
         let waiting = say_so.reports.read().waiting;
         let functions = waiting.iter().map(|waiting| waiting.message.text().split("a.b.").nth(1).unwrap()[..1].to_owned());
-        assert_eq!(functions.collect::<String>(), "cba");
-        assert!(waiting.iter().all(|waiting| waiting.message.times == 1 && waiting.message.version == "1.3.0"));
+        assert_eq!(functions.collect::<String>(), "cad");
+        assert_eq!(waiting.iter().map(|waiting| waiting.message.times).collect::<Vec<_>>(), [1, 2, 1]);
+        assert!(waiting.iter().all(|waiting| waiting.message.version == "1.3.0"));
         fs::remove_dir_all(folder("newest")).unwrap();
     }
 

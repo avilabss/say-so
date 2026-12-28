@@ -43,11 +43,11 @@ impl Reports {
         if self.reporting == Reporting::Never {
             return;
         }
-        if let Some(same) = self.waiting.iter_mut().find(|known| !known.approved && known.message.is_same_crash(&message)) {
-            same.message.times = same.message.times.saturating_add(message.times);
-            same.message.day = message.day;
-            return;
-        }
+        let same = self.waiting.iter().position(|known| !known.approved && known.message.is_same_crash(&message));
+        let message = match same.map(|same| self.waiting.remove(same).message) {
+            Some(same) => Message { times: same.times.saturating_add(message.times), day: message.day, ..same },
+            None => message,
+        };
         self.waiting.push(Waiting { approved: false, message });
         // The newest is what the person just saw
         self.waiting.drain(..self.waiting.len().saturating_sub(MOST_WAITING));
@@ -89,6 +89,11 @@ impl Reports {
     }
 
     pub fn choose(&mut self, reporting: Reporting) {
+        if self.reporting == Reporting::Always && reporting == Reporting::Ask {
+            for waiting in &mut self.waiting {
+                waiting.approved &= waiting.message.kind == "problem";
+            }
+        }
         self.reporting = reporting;
         if reporting == Reporting::Never {
             // What the person wrote and sent themselves still goes
@@ -180,6 +185,10 @@ mod tests {
         assert_eq!(reports.waiting.len(), 2, "the first one was tried, and doesn't change any more");
         assert!(reports.due(NOW + HOUR - 1).is_empty());
         assert_eq!(ids(reports.due(NOW + HOUR)), ["a", "b"]);
+        reports.choose(Reporting::Ask);
+        assert!(!reports.may_send("a"));
+        assert!(reports.due(NOW + 2 * HOUR).is_empty());
+        assert_eq!(reports.undecided().unwrap().id, "b");
         reports.choose(Reporting::Never);
         reports.add(crash("c", "fault"));
         assert!(reports.waiting.is_empty());

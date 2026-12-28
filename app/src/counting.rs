@@ -144,9 +144,10 @@ impl Counting {
     }
 
     /// Before each message goes out, and only if this is true. Should the app end before the answer, the next message says that
-    /// this one may have arrived.
-    pub fn sending(&mut self, now: i64) -> bool {
-        let still = self.allowed == Some(true); // It may have been taken back since the last one
+    /// this one may have arrived. `asked` is as in `answered`.
+    pub fn sending(&mut self, asked: &Counting, now: i64) -> bool {
+        // There may have been a no since the first try, and even another yes. Then the use it tells of is forgotten
+        let still = self.allowed == Some(true) && self.before == asked.before;
         if still {
             self.tried_at = Some(now);
             self.again = true;
@@ -247,7 +248,7 @@ mod tests {
             }
             let asked = self.counting.clone();
             let message = asked.message(day_of(now), &self.about)?;
-            self.counting.sending(now);
+            assert!(self.counting.sending(&asked, now));
             self.counting.answered(&asked, day_of(now), now, &answer);
             Some(serde_json::to_value(message).unwrap())
         }
@@ -296,7 +297,7 @@ mod tests {
         }
         assert_eq!(phone.open("2026-12-28", YES).unwrap().get("again"), None);
         // The app ended before the answer, and the person said no and yes since
-        phone.counting.sending(at("2026-12-29"));
+        phone.counting.sending(&phone.counting.clone(), at("2026-12-29"));
         phone.counting.allow(false);
         phone.counting.allow(true);
         assert_eq!(phone.open("2026-12-30", YES).unwrap()["again"], true);
@@ -331,10 +332,14 @@ mod tests {
 
         let mut phone = Phone::new();
         phone.used("2026-12-27", "scan", 3);
-        phone.open("2026-12-28", YES);
+        phone.open("2026-12-28", Answer::Day(day_from("2026-12-29").unwrap()));
         let asked = phone.counting.clone();
+        assert!(asked.message(day_from("2026-12-29").unwrap(), &phone.about).unwrap().used.is_some());
         phone.counting.allow(false);
-        assert!(!phone.counting.sending(at("2026-12-28")));
+        assert!(!phone.counting.sending(&asked, at("2026-12-28")));
+        phone.counting.allow(true);
+        assert!(!phone.counting.sending(&asked, at("2026-12-28")), "a new yes isn't for what was forgotten");
+        phone.counting.allow(false);
         assert_eq!((&phone.counting.today, &phone.counting.before), (&None, &None));
         phone.counting.answered(&asked, day_from("2026-12-28").unwrap(), at("2026-12-28"), &YES); // It was out already
         assert!(phone.open("2026-12-29", YES).is_none());

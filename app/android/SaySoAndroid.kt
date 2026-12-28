@@ -9,7 +9,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.CookieHandler
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URL
 
 /** Call it in Application.onCreate. The version is that of the installed package. */
@@ -65,11 +64,10 @@ private class AndroidPlatform(private val context: Context) : Platform {
         var isConnected = false
         var connection: HttpURLConnection? = null
         return try {
-            // It adds what the app itself keeps for this address, and offers no way to leave that out
-            val cookies = CookieHandler.getDefault()?.get(URI(url), emptyMap())
-            if (!cookies.isNullOrEmpty()) return Posted.NotSent
-
             connection = URL(url).openConnection() as HttpURLConnection
+            // Opening it took over the app's cookies, if it keeps any this way, and there is no way to leave them out
+            if (CookieHandler.getDefault() != null) return Posted.NotSent
+
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT
             connection.readTimeout = TIMEOUT
