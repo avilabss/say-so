@@ -354,7 +354,7 @@ impl SaySo {
                 for (origin, at, crash) in noted {
                     reports.add(self.message(origin, at, crash));
                 }
-                // The oldest first. A sort would add 2 KB to an app's download, and these are 16 at most
+                // The oldest first. A sort would add 2 KB to an app's download, and Android keeps 16 per app
                 while let Some(oldest) = (0..recorded.len()).min_by_key(|i| recorded[*i].0) {
                     let (at, crash) = recorded.swap_remove(oldest);
                     if at <= reports.seen {
