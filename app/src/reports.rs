@@ -90,9 +90,8 @@ impl Reports {
 
     pub fn choose(&mut self, reporting: Reporting) {
         if self.reporting == Reporting::Always && reporting == Reporting::Ask {
-            for waiting in &mut self.waiting {
-                waiting.approved &= waiting.message.kind == "problem";
-            }
+            // These may have arrived already, so they can't be asked about as if they were new
+            self.waiting.retain(|waiting| !waiting.approved || waiting.message.kind == "problem");
         }
         self.reporting = reporting;
         if reporting == Reporting::Never {
@@ -185,12 +184,17 @@ mod tests {
         assert_eq!(reports.waiting.len(), 2, "the first one was tried, and doesn't change any more");
         assert!(reports.due(NOW + HOUR - 1).is_empty());
         assert_eq!(ids(reports.due(NOW + HOUR)), ["a", "b"]);
+        reports.add(crash("c", "fault"));
         reports.choose(Reporting::Ask);
         assert!(!reports.may_send("a"));
         assert!(reports.due(NOW + 2 * HOUR).is_empty());
-        assert_eq!(reports.undecided().unwrap().id, "b");
+        assert_eq!(
+            (reports.waiting.len(), reports.undecided().unwrap().id.as_str()),
+            (1, "c"),
+            "not tried yet, so it can be asked about"
+        );
         reports.choose(Reporting::Never);
-        reports.add(crash("c", "fault"));
+        reports.add(crash("d", "fault"));
         assert!(reports.waiting.is_empty());
     }
 

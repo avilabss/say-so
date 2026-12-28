@@ -64,9 +64,12 @@ private class AndroidPlatform(private val context: Context) : Platform {
         var isConnected = false
         var connection: HttpURLConnection? = null
         return try {
-            connection = URL(url).openConnection() as HttpURLConnection
-            // Opening it took over the app's cookies, if it keeps any this way, and there is no way to leave them out
-            if (CookieHandler.getDefault() != null) return Posted.NotSent
+            // Opening it takes over the app's cookies, if it keeps any this way, and there is no way to leave them out. The lock is
+            // the one that setDefault takes
+            connection = synchronized(CookieHandler::class.java) {
+                if (CookieHandler.getDefault() != null) return Posted.NotSent
+                URL(url).openConnection() as HttpURLConnection
+            }
 
             connection.requestMethod = "POST"
             connection.connectTimeout = TIMEOUT

@@ -47,7 +47,7 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
         let before = self.read();
         let mut after = before.clone();
         let result = change(&mut after);
-        if after != before {
+        if after != before || self.is_outdated.load(Ordering::Relaxed) {
             // Renamed into place, so that nobody ever finds half a file
             let new = self.file.with_extension("new");
             File::create(&new)?.write_all(&serde_json::to_vec(&after)?)?;
@@ -89,6 +89,8 @@ mod tests {
         assert!(kept.withdraw(|yes| *yes = false).is_err());
         fs::rename(&away, &folder).unwrap();
         assert!(!kept.read());
+        kept.withdraw(|yes| *yes = false).unwrap();
+        assert!(!Kept::<bool>::new(folder.join("kept.json")).read(), "the second try holds for the next start too");
         kept.change(|yes| *yes = true).unwrap();
         assert!(kept.read(), "a new yes counts");
         fs::remove_dir_all(folder).unwrap();

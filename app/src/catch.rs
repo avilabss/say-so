@@ -255,9 +255,8 @@ mod signals {
         let Some(which) = CAUGHT.iter().position(|(known, _)| *known == signal) else { return };
         // SAFETY: the system passes both, and the calls are allowed in a signal
         unsafe {
-            let limit = limit_time();
-            note(CAUGHT[which].1, failed(context));
-            if let Some(timer) = limit {
+            if let Some(timer) = limit_time() {
+                note(CAUGHT[which].1, failed(context));
                 libc::syscall(libc::SYS_timer_delete, timer);
             }
             // Then all goes on as if this had never been here: with the handler from before, or the end of the process
@@ -273,7 +272,8 @@ mod signals {
 
     /// The unwinder and the loader's list of files may wait for a lock that the failed code holds. Then this ends the app, after
     /// some hundred times as long as noting takes. With a timer of its own, as the app may use `alarm`, and with SIGKILL, as
-    /// it may block all others. Called directly, as only the system's part is sure to be allowed in a signal.
+    /// it may block all others. None if the system has no timer left; then better no report than an app that hangs. Called
+    /// directly, as only the system's part is sure to be allowed in a signal.
     unsafe fn limit_time() -> Option<i32> {
         const SECONDS: libc::time_t = 3;
         let mut timer = 0_i32;
@@ -287,9 +287,9 @@ mod signals {
             }
             let mut once: libc::itimerspec = zeroed();
             once.it_value.tv_sec = SECONDS;
-            libc::syscall(libc::SYS_timer_settime, timer, 0, &once, null_mut::<libc::itimerspec>());
+            let is_set = libc::syscall(libc::SYS_timer_settime, timer, 0, &once, null_mut::<libc::itimerspec>()) == 0;
+            is_set.then_some(timer)
         }
-        Some(timer)
     }
 
     unsafe fn failed(context: *mut c_void) -> Option<Failed> {
