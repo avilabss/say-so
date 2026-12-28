@@ -36,7 +36,8 @@ pub struct Counting {
 struct Uses {
     day: Day,
     version: String,
-    /// How often each feature was used. A map would add 4 KB to an app's download for what is a handful of names
+    /// How often each feature was used, by name: the order must not tell what came first. A map would add 4 KB to an app's
+    /// download for what is a handful of names
     times: Vec<(String, u8)>,
 }
 
@@ -87,9 +88,9 @@ impl Counting {
     pub fn used(&mut self, day: Day, version: &str, feature: &str) -> bool {
         self.open(day, version);
         let Some(uses) = self.today.as_mut().filter(|_| self.allowed == Some(true)) else { return false };
-        let known = uses.times.iter().position(|(name, _)| name == feature).unwrap_or_else(|| {
-            uses.times.push((feature.into(), 0));
-            uses.times.len() - 1
+        let known = uses.times.binary_search_by(|(name, _)| name.as_str().cmp(feature)).unwrap_or_else(|place| {
+            uses.times.insert(place, (feature.into(), 0));
+            place
         });
         let times = &mut uses.times[known].1;
         let more = *times < 21; // The highest step begins there
@@ -362,6 +363,20 @@ mod tests {
             Phone { counting: phone.counting.clone(), about: About { version: "1.5.0".into(), ..phone.about.clone() } };
         assert_eq!(phone.open("2026-12-28", YES).unwrap()["used"], json!({"a": "1", "b": "2-5", "c": "6-20", "d": "21+"}));
         assert_eq!(updated.open("2026-12-28", YES).unwrap().get("used"), None);
+    }
+
+    #[test]
+    fn the_order_of_use_is_not_told() {
+        let count = |features: [&str; 2]| {
+            let mut phone = Phone::new();
+            for feature in features {
+                phone.used("2026-12-27", feature, 1);
+            }
+            phone.counting.open(day_from("2026-12-28").unwrap(), "1.4.0");
+            json(&phone.counting.message(day_from("2026-12-28").unwrap(), &phone.about).unwrap())
+        };
+        assert!(count(["scan", "export"]).contains(r#""used":{"export":"1","scan":"1"}"#));
+        assert_eq!(count(["scan", "export"]), count(["export", "scan"]));
     }
 
     #[test]

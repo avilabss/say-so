@@ -65,7 +65,7 @@ pub trait Platform: Send + Sync {
     fn device(&self) -> Device;
     /// Sends JSON, with the fixed `User-Agent` "say-so", no cookies, no language, and without following a redirect.
     fn post(&self, url: String, body: Vec<u8>) -> Posted;
-    /// What the system noted later than this, in milliseconds since 1970. The newest first.
+    /// What the system noted later than this, in milliseconds since 1970.
     fn crashes(&self, after: i64) -> Vec<SystemCrash>;
 }
 
@@ -348,13 +348,15 @@ impl SaySo {
                     // Without an origin it is from before the app had this crate, and nobody knows from which version
                     (at, str::from_utf8(&origin).ok().and_then(Origin::read).zip(crash))
                 });
-            let recorded: Vec<_> = recorded.collect();
+            let mut recorded: Vec<_> = recorded.collect();
             let _ = self.reports.change(|reports| {
                 reports.drop_drafts();
                 for (origin, at, crash) in noted {
                     reports.add(self.message(origin, at, crash));
                 }
-                for (at, crash) in recorded.into_iter().rev() {
+                // The oldest first. A sort would add 2 KB to an app's download, and these are 16 at most
+                while let Some(oldest) = (0..recorded.len()).min_by_key(|i| recorded[*i].0) {
+                    let (at, crash) = recorded.swap_remove(oldest);
                     if at <= reports.seen {
                         continue; // Another process of the app was faster
                     }
@@ -552,8 +554,10 @@ mod tests {
     #[test]
     fn the_newest_crashes_stay_and_none_comes_twice() {
         let now = now() * 1000;
-        // The newest first, as Android gives them
-        let crashes: Vec<_> = ["d", "a", "c", "b", "a"].iter().zip(0..).map(|(name, ago)| hang(now - ago * 1000, name)).collect();
+        // Android 11 gives them in the wrong order if they are more than 24 days apart
+        let mut crashes: Vec<_> =
+            ["d", "a", "c", "b", "a"].iter().zip(0..).map(|(name, ago)| hang(now - ago * 1000, name)).collect();
+        crashes.swap(0, 3);
         let fake = || Fake {
             meanwhile: Box::new(|| ()),
             answer: Posted::NotSent,

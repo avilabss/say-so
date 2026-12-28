@@ -29,7 +29,7 @@ second printer for JSON were gone. Left out as not worth it: stronger optimisati
 
 It starts on a thread of its own next to the app. The first picture of the example app comes after 271 ms with and without it on a
 Galaxy M30s from 2019; on the main thread it would be 22 ms later (**m**, median of 14 starts each), 11 of them for JNA registering
-the bindings. Reading Android's records took up to 13 ms (**m**) and comes after the first picture. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
+the bindings. Reading Android's records took up to 13 ms (**m**) and is done on that thread too. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
 WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
 library of 168 KB (**m**).
 
