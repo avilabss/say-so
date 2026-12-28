@@ -17,6 +17,7 @@ import kotlin.concurrent.thread
 import sayso.Report
 import sayso.Reporting
 import sayso.SaySo
+import sayso.Submitted
 import sayso.startSaySo
 import uniffi.example_library.crash
 
@@ -123,12 +124,15 @@ class MainActivity : Activity() {
             })
             .setNegativeButton("Don't send") { _, _ -> saySo.discardReport(report.id) }
             .setPositiveButton("Send") { _, _ ->
-                if (always.isChecked) tellIfLost(saySo.setReporting(Reporting.ALWAYS))
-                if (saySo.sendReport(report.id, note.text.toString())) {
-                    tell("Sent", "To have it deleted, tell us its number:\n${report.id}")
-                } else {
-                    showReport("That couldn't be saved. Is the storage full?", report, isCrash, note.text.toString())
+                when (saySo.submitReport(report.id, note.text.toString())) {
+                    Submitted.ACCEPTED -> tell("Sent", "To have it deleted, tell us its number:\n${report.id}")
+                    Submitted.GONE -> tell("Not sent", "This was already answered in another window.")
+                    Submitted.NOT_SAVED -> {
+                        showReport("That couldn't be saved. Is the storage full?", report, isCrash, note.text.toString())
+                        return@setPositiveButton
+                    }
                 }
+                if (always.isChecked) tellIfLost(saySo.setReporting(Reporting.ALWAYS))
             }
             .show()
     }

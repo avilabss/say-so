@@ -8,10 +8,11 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
 2. **`came_to_front`** at the start and whenever the app comes back. It sends what is due, on a thread of its own.
 3. **`used("scan")`** when a feature is used, and `finished_a_task` once the person got something done.
 4. **Ask to count** when `should_ask_to_count` says so. Closing the question is a no: `set_counts(false)`.
-5. **Ask about a crash:** show `crash_to_ask_about`, then `send_report` or `discard_report`. If `should_ask_first` is true, the last two
+5. **Ask about a crash:** show `crash_to_ask_about`, then `submit_report` or `discard_report`. If `should_ask_first` is true, the last two
    starts failed, so ask before the rest of the app loads.
 6. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
-   (`describe_problem`, show it, `send_report`). If saving a choice or `send_report` returns false, say so.
+   (`describe_problem`, show it, `submit_report`). If saving a choice returns false, say so.
+7. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or was already answered elsewhere.
 
 The wording is in [docs/design.md](../docs/design.md#the-questions). [`example/`](example) does all of this, in a terminal and with the screens of Android, Apple and Windows.
 

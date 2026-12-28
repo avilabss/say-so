@@ -1,5 +1,5 @@
 //! An app in a terminal, on Linux and Windows. Run it with SAY_SO_SERVER set to the address of a server that knows "example" 1.4.0.
-use say_so::{App, Report, Reporting, SaySo};
+use say_so::{App, Report, Reporting, SaySo, Submitted};
 use std::error::Error;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -72,14 +72,19 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn send(say_so: &Arc<SaySo>, report: &Report, note: Option<String>) -> io::Result<()> {
-    while !say_so.clone().send_report(&report.id, note.clone()) {
-        if ask("That couldn't be saved. Is the disk full? Try again? yes or no")? != "yes" {
-            say_so.discard_report(&report.id);
-            return Ok(());
+    loop {
+        match say_so.clone().submit_report(&report.id, note.clone()) {
+            Submitted::Accepted => println!("Sent. To have it deleted, tell us its number: {}", report.id),
+            Submitted::Gone => println!("Not sent, as this was already answered in another window."),
+            Submitted::NotSaved => {
+                if ask("That couldn't be saved. Is the disk full? Try again? yes or no")? == "yes" {
+                    continue;
+                }
+                say_so.discard_report(&report.id);
+            }
         }
+        return Ok(());
     }
-    println!("Sent. To have it deleted, tell us its number: {}", report.id);
-    Ok(())
 }
 
 fn tell_if_lost(is_kept: bool) {

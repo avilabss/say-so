@@ -115,10 +115,13 @@ struct ContentView: View {
             question = nil
             return true
         }
-        let isKept = answer == .yes || saySo.setReporting(reporting: .always)
-        guard saySo.sendReport(id: id, note: note) else { return false }
+        let submitted = saySo.submitReport(id: id, note: note)
+        if submitted == .notSaved { return false }
         question = nil
-        tellNext = "Sent. To have it deleted, tell us its number:\n\(id)" + (isKept ? "" : "\n\(Self.lost)")
+        let isKept = answer == .yes || saySo.setReporting(reporting: .always)
+        tellNext = (submitted == .gone
+            ? "Not sent, as this was already answered in another window."
+            : "Sent. To have it deleted, tell us its number:\n\(id)") + (isKept ? "" : "\n\(Self.lost)")
         return true
     }
 

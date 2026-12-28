@@ -146,14 +146,15 @@ public partial class App : Application
             SaySo.DiscardReport(report.Id);
             return;
         }
-        var isKept = always.IsChecked != true || SaySo.SetReporting(Reporting.Always);
-        if (!SaySo.SendReport(report.Id, note.Text))
+        var submitted = SaySo.SubmitReport(report.Id, note.Text);
+        if (submitted == Submitted.NotSaved)
         {
             await ShowReport("That couldn't be saved. Is the disk full?", report, isCrash, note.Text);
             return;
         }
-        if (!isKept) await TellLost();
-        await Tell("Sent", $"To have it deleted, tell us its number:\n{report.Id}");
+        if (always.IsChecked == true && !SaySo.SetReporting(Reporting.Always)) await TellLost();
+        if (submitted == Submitted.Gone) await Tell("Not sent", "This was already answered in another window.");
+        else await Tell("Sent", $"To have it deleted, tell us its number:\n{report.Id}");
     }
 
     private async Task AskForProblem()

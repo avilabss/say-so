@@ -52,6 +52,14 @@ pub struct Waiting {
     pub message: Message,
 }
 
+impl Waiting {
+    /// Versions before the first release also kept described problems here that nobody had agreed to send. "Always" is no yes
+    /// to these
+    fn is_undecided_crash(&self) -> bool {
+        !self.approved && self.message.kind != "problem"
+    }
+}
+
 #[cfg(any(windows, test))]
 impl Reports {
     pub fn started(&mut self, process: String, origin: String) {
@@ -91,18 +99,20 @@ impl Reports {
     /// The newest crash that the person has to decide about.
     pub fn undecided(&self) -> Option<&Message> {
         let asks = self.reporting == Reporting::Ask;
-        self.waiting.iter().rev().find(|waiting| asks && !waiting.approved).map(|waiting| &waiting.message)
+        self.waiting.iter().rev().find(|waiting| asks && waiting.is_undecided_crash()).map(|waiting| &waiting.message)
     }
 
-    /// Goes out at once, also if another one was just tried.
-    pub fn approve(&mut self, id: &str, note: Option<&str>) {
-        if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.message.id == id && !waiting.approved) {
-            if let Some(note) = note {
-                waiting.message.set_note(note);
-            }
-            waiting.approved = true;
-            self.tried_at = None;
+    /// Goes out at once, also if another one was just tried. False if it doesn't wait for an answer any more.
+    pub fn approve(&mut self, id: &str, note: Option<&str>) -> bool {
+        let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.message.id == id && !waiting.approved) else {
+            return false;
+        };
+        if let Some(note) = note {
+            waiting.message.set_note(note);
         }
+        waiting.approved = true;
+        self.tried_at = None;
+        true
     }
 
     pub fn discard(&mut self, id: &str) {
@@ -128,7 +138,7 @@ impl Reports {
             return vec![];
         }
         for waiting in &mut self.waiting {
-            waiting.approved |= self.reporting == Reporting::Always;
+            waiting.approved |= self.reporting == Reporting::Always && waiting.is_undecided_crash();
         }
         let due: Vec<_> = self.waiting.iter().filter(|waiting| waiting.approved).map(|waiting| waiting.message.clone()).collect();
         if !due.is_empty() {
@@ -228,6 +238,26 @@ mod tests {
         assert_eq!(ids(reports.due(NOW + 28 * 24 * HOUR)), ["b", "c", "d"]);
         assert!(reports.due(NOW + 29 * 24 * HOUR).is_empty());
         assert!(reports.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_problem_without_a_yes_is_never_sent() {
+        let waiting = vec![Waiting { approved: false, message: crash("a", "problem") }];
+        let mut reports = Reports { waiting, ..Default::default() };
+        assert_eq!(reports.undecided(), None);
+        reports.choose(Reporting::Always);
+        assert!(reports.due(NOW).is_empty());
+    }
+
+    #[test]
+    fn only_the_first_answer_counts() {
+        let mut reports = Reports::default();
+        reports.add(crash("a", "fault"));
+        reports.add(crash("b", "abort"));
+        assert_eq!((reports.approve("a", None), reports.approve("a", Some("Too late"))), (true, false));
+        reports.discard("b");
+        assert!(!reports.approve("b", None));
+        assert_eq!(reports.due(NOW)[0].note, None);
     }
 
     #[test]

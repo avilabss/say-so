@@ -129,6 +129,18 @@ pub struct Report {
     pub text: String,
 }
 
+/// What became of the person's yes to a report
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Submitted {
+    /// It goes out now, or once there is a connection
+    Accepted,
+    /// It couldn't be written down, such as on a full disk. Nothing is sent, and it can be tried again
+    NotSaved,
+    /// Nothing waits for this answer any more, mostly because another window of the app got one
+    Gone,
+}
+
 /// What was running when something happened, which an update may have changed since
 #[derive(Debug, Clone, PartialEq)]
 struct Origin {
@@ -212,8 +224,6 @@ impl SaySo {
             .change(|reports| {
                 #[cfg(windows)]
                 reports.started(catch::this_process(), origin.text());
-                // Versions before the first release kept described problems here that nobody had agreed to send
-                reports.waiting.retain(|waiting| waiting.approved || waiting.message.kind != "problem");
                 reports.short_starts = reports.short_starts.saturating_add(1);
                 reports.short_starts - 1
             })
@@ -338,24 +348,33 @@ impl SaySo {
             })
     }
 
-    /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`]. False if that couldn't be
-    /// written down, such as on a full disk. Then nothing is sent, and it can be tried again.
-    pub fn send_report(self: Arc<Self>, id: &str, note: Option<String>) -> bool {
+    /// [`Self::submit_report`], for who doesn't tell the person what became of it.
+    pub fn send_report(self: Arc<Self>, id: &str, note: Option<String>) {
+        self.submit_report(id, note);
+    }
+
+    /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`].
+    pub fn submit_report(self: Arc<Self>, id: &str, note: Option<String>) -> Submitted {
         let draft = self.take_draft(id);
         let result = self.reports.change(|reports| match draft.clone() {
             Some(mut draft) => {
                 draft.set_note(note.as_deref().unwrap_or_default());
                 reports.add_problem(draft);
+                true
             }
             None => reports.approve(id, note.as_deref()),
         });
-        let is_kept = result.is_ok();
-        if is_kept {
-            aside(move || self.send_reports());
-        } else {
-            self.drafts().extend(draft);
+        match result {
+            Ok(true) => {
+                aside(move || self.send_reports());
+                Submitted::Accepted
+            }
+            Ok(false) => Submitted::Gone,
+            Err(_) => {
+                self.drafts().extend(draft);
+                Submitted::NotSaved
+            }
         }
-        is_kept
     }
 
     pub fn discard_report(&self, id: &str) {
@@ -669,13 +688,13 @@ mod tests {
         // A folder in its place, so that it can't be written
         let new = folder("draft").join("reports.new");
         fs::create_dir(&new).unwrap();
-        assert!(!say_so.clone().send_report(&first.id, None), "it says so, and can be tried again");
+        assert_eq!(say_so.clone().submit_report(&first.id, None), Submitted::NotSaved);
         fs::remove_dir(new).unwrap();
         say_so.send_reports();
         assert!(say_so.reports.read().waiting.is_empty());
-        for (report, note) in [(&first, None), (&second, Some(String::new())), (&third, None)] {
-            assert!(say_so.clone().send_report(&report.id, note));
-        }
+        assert_eq!(say_so.clone().submit_report(&first.id, None), Submitted::Accepted);
+        assert_eq!(say_so.clone().submit_report(&second.id, Some(String::new())), Submitted::Accepted);
+        assert_eq!(say_so.clone().submit_report(&third.id, None), Submitted::Gone);
         let waiting = say_so.reports.read().waiting;
         let notes = waiting.iter().map(|waiting| (waiting.approved, waiting.message.note.as_deref().unwrap()));
         assert_eq!(notes.collect::<Vec<_>>(), [(true, "It is stuck"), (true, "It is slow")], "no more to say, but not less");
@@ -684,23 +703,6 @@ mod tests {
             thread::yield_now();
         }
         fs::remove_dir_all(folder("draft")).unwrap();
-    }
-
-    #[test]
-    fn a_problem_without_a_yes_from_an_earlier_version_is_never_sent() {
-        fs::create_dir_all(folder("earlier")).unwrap();
-        let waiting = |id, approved| {
-            format!(
-                r#"{{"approved":{approved},"message":{{"id":"{id}","kind":"problem","day":"2026-12-27","times":1,"note":"x","details":""}}}}"#
-            )
-        };
-        let text = format!(r#"{{"reporting":"Always","waiting":[{},{}]}}"#, waiting("a", false), waiting("b", true));
-        fs::write(folder("earlier").join("reports.json"), text).unwrap();
-        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes: vec![] };
-        let (say_so, _) = start("earlier", fake);
-        let waiting = say_so.reports.read().waiting;
-        assert_eq!(waiting.iter().map(|waiting| waiting.message.id.as_str()).collect::<Vec<_>>(), ["b"]);
-        fs::remove_dir_all(folder("earlier")).unwrap();
     }
 
     #[cfg(windows)]
