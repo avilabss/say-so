@@ -289,7 +289,8 @@ fn pretty(json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{messages::Count, store::Store};
+    use crate::messages::Count;
+    use crate::store::{Oddity, Store};
     use time::macros::date;
 
     /// The first message of an installation, on a day
@@ -297,7 +298,7 @@ mod tests {
         let body = format!(
             r#"{{"v":1,"app":"example","version":"1.4.0","system":"ios","day":"{day}","first":[{first}],"used":{{"scan":"2-5"}}{again}}}"#
         );
-        store.count(&Count::read(body.as_bytes()).ok().unwrap().message).unwrap();
+        store.count(&Count::read(body.as_bytes()).ok().unwrap().message, false).unwrap();
     }
 
     #[test]
@@ -341,14 +342,24 @@ mod tests {
         store.networks("2026-12-26", "example", 600, 600).unwrap();
         store.networks("2026-12-26", "example", 1, 700).unwrap();
         store.networks("2026-12-27", "example", 10, 100).unwrap();
-        let asked = Asked { db: &store.db, app: Some("example"), from: "2026-12-01" };
-        let doubtful = asked.doubtful_days().unwrap();
-        assert_eq!(doubtful.keys().collect::<Vec<_>>(), ["2026-12-26"]);
-        assert_eq!(doubtful["2026-12-26"], "came from one network, may be counted twice");
-        for _ in 0..30 {
-            store.odd("2026-12-27", "example", crate::store::Oddity::UnknownVersion).unwrap();
-        }
-        assert_eq!(Asked { ..asked }.doubtful_days().unwrap()["2026-12-27"], "was refused or not known");
+        let doubtful = |store: &Store, app| Asked { db: &store.db, app, from: "2026-12-01" }.doubtful_days().unwrap();
+        let days = doubtful(&store, Some("example"));
+        assert_eq!(days.keys().collect::<Vec<_>>(), ["2026-12-26"]);
+        assert_eq!(days["2026-12-26"], "came from one network, may be counted twice");
+
+        let odd =
+            r#"{"v":1,"app":"example","version":"9","system":"ios","day":"2026-12-27","first":[],"used":{"x":"1","y":"1"}}"#;
+        let odd = Count::read(odd.as_bytes()).ok().unwrap().message;
+        (0..25).for_each(|_| assert!(store.count(&odd, true).unwrap()));
+        assert_eq!(doubtful(&store, Some("example")).get("2026-12-27"), None, "a fifth, but not over it");
+        store.count(&odd, true).unwrap();
+        assert_eq!(doubtful(&store, Some("example"))["2026-12-27"], "named something unknown");
+
+        (0..200).for_each(|_| store.odd("2026-12-26", "", "report", Oddity::Refused).unwrap());
+        assert!(!doubtful(&store, None)["2026-12-26"].contains("refused"), "reports say nothing about counts");
+        (0..200).for_each(|_| store.odd("2026-12-26", "", "count", Oddity::Refused).unwrap());
+        assert!(doubtful(&store, None)["2026-12-26"].contains("was refused"));
+        assert!(!doubtful(&store, Some("example"))["2026-12-26"].contains("refused"));
     }
 
     #[test]

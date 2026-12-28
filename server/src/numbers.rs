@@ -118,7 +118,7 @@ impl Asked<'_> {
 
     pub fn doubts(&self) -> Result<Vec<Doubt>> {
         self.list(
-            "select what, app, sum(n) from oddities where day >= :from and (:app is null or app in (:app, '')) group by what, app order by 3 desc",
+            "select message || ': ' || what, app, sum(n) from oddities where day >= :from and (:app is null or app in (:app, '')) group by 1, app order by 3 desc",
             |row| Ok(Doubt { what: row.get(0)?, app: row.get(1)?, n: row.get(2)? }),
         )
     }
@@ -126,15 +126,18 @@ impl Asked<'_> {
     /// Days of which over a fifth is doubtful, and why. In a small crowd that says nothing, so only from 100 messages on.
     pub fn doubtful_days(&self) -> Result<BTreeMap<String, String>> {
         let days = self.list(
-            "with used as (select day, sum(n) as n, sum(n * again) as again from users
+            "with used as (select day, sum(n) as n, sum(n * again) as again, sum(odd) as odd from users
                            where day >= :from and (:app is null or app = :app) group by day),
-                  odd as (select day, sum(n) as n from oddities where day >= :from and (:app is null or app = :app) group by day),
+                  -- What can't be told by app only counts against all of them
+                  refused as (select day, sum(n) as n from oddities
+                              where day >= :from and :app is null and app = '' and message = 'count' group by day),
                   doubtful as (
                       select day, 'came from one network' as why from networks
                       where day >= :from and (:app is null or app = :app) and total >= 100 and largest * 5 > total
                       union select day, 'may be counted twice' from used where n >= 100 and again * 5 > n
-                      union select day, 'was refused or not known' from odd left join used using (day)
-                      where odd.n + coalesce(used.n, 0) >= 100 and odd.n * 5 > odd.n + coalesce(used.n, 0))
+                      union select day, 'named something unknown' from used where n >= 100 and odd * 5 > n
+                      union select day, 'was refused' from refused left join used using (day)
+                      where refused.n + coalesce(used.n, 0) >= 100 and refused.n * 5 > refused.n + coalesce(used.n, 0))
              select day, group_concat(why, ', ') from doubtful group by day",
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;

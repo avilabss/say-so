@@ -20,12 +20,13 @@ create table if not exists users(
     day text, app text, version text, system text, system_version text, again integer,
     n integer not null, week integer not null, month integer not null, ever integer not null,
     told integer not null, -- how many of n said which features were used
+    odd integer not null, -- how many of n named something unknown
     primary key(day, app, version, system, system_version, again)) without rowid;
 create table if not exists uses(
     day text, app text, version text, system text, feature text, step text, n integer not null,
     primary key(day, app, version, system, feature, step)) without rowid;
 create table if not exists oddities(
-    day text, app text, what text, n integer not null, primary key(day, app, what)) without rowid;
+    day text, app text, message text, what text, n integer not null, primary key(day, app, message, what)) without rowid;
 create table if not exists networks(
     day text, app text, largest integer not null, total integer not null, primary key(day, app)) without rowid;
 create table if not exists reports(
@@ -106,19 +107,40 @@ impl Store {
     }
 
     /// Adds a message to the sums of `day`. False if the app is unknown.
-    pub fn count(&mut self, count: &Count) -> Result<bool> {
+    pub fn count(&mut self, count: &Count, unknown_fields: bool) -> Result<bool> {
         if !known_app(&self.db, &count.app)? {
-            self.odd(&count.day, "", Oddity::UnknownApp)?;
+            self.odd(&count.day, "", "count", Oddity::UnknownApp)?;
             return Ok(false);
         }
         let tx = self.db.transaction()?;
         let Count { app, system, day, .. } = count;
+        let mut oddities = vec![];
+        if unknown_fields {
+            oddities.push(Oddity::UnknownField);
+        }
         let version = if known_version(&tx, app, &count.version)? {
             &count.version
         } else {
-            odd(&tx, day, app, Oddity::UnknownVersion)?;
+            oddities.push(Oddity::UnknownVersion);
             OTHER
         };
+        let mut known = tx.prepare_cached("select 1 from features where app = ? and feature = ?")?;
+        let mut add = tx.prepare_cached("insert into uses values(?, ?, ?, ?, ?, ?, 1) on conflict do update set n = n + 1")?;
+        let mut unknown_feature = false;
+        for (feature, step) in count.used.iter().flatten() {
+            if known.exists([app, feature])? {
+                add.execute([day, app, version, system, feature, step.text()])?;
+            } else {
+                unknown_feature = true;
+            }
+        }
+        if unknown_feature {
+            oddities.push(Oddity::UnknownFeature);
+        }
+        for what in &oddities {
+            odd(&tx, day, app, "count", *what)?;
+        }
+
         let mut system_version = count.system_version.as_deref().unwrap_or("");
         let mut row = tx.prepare_cached(
             "select 1 from users where day = ? and app = ? and version = ? and system = ? and system_version = ? and again = ?",
@@ -129,11 +151,12 @@ impl Store {
                 system_version = "";
             }
         }
-        drop(row);
+        drop((row, known, add)); // They borrow what is committed below
         let first = |flag| count.first.contains(&flag) as i64;
         tx.prepare_cached(
-            "insert into users values(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) on conflict do update set n = n + 1,
-             week = week + excluded.week, month = month + excluded.month, ever = ever + excluded.ever, told = told + excluded.told",
+            "insert into users values(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) on conflict do update set n = n + 1,
+             week = week + excluded.week, month = month + excluded.month, ever = ever + excluded.ever, told = told + excluded.told,
+             odd = odd + excluded.odd",
         )?
         .execute(params![
             day,
@@ -146,16 +169,8 @@ impl Store {
             first(First::Month),
             first(First::Ever),
             count.used.is_some(),
+            !oddities.is_empty(),
         ])?;
-        for (feature, step) in count.used.iter().flatten() {
-            let mut known = tx.prepare_cached("select 1 from features where app = ? and feature = ?")?;
-            if known.exists([app, feature])? {
-                tx.prepare_cached("insert into uses values(?, ?, ?, ?, ?, ?, 1) on conflict do update set n = n + 1")?
-                    .execute([day, app, version, system, feature, step.text()])?;
-            } else {
-                odd(&tx, day, app, Oddity::UnknownFeature)?;
-            }
-        }
         tx.commit()?;
         Ok(true)
     }
@@ -164,11 +179,11 @@ impl Store {
     pub fn report(&mut self, report: &Report, today: &str) -> Result<Kept> {
         let Report { id, app, version, kind, .. } = report;
         if !known_app(&self.db, app)? {
-            self.odd(today, "", Oddity::UnknownApp)?;
+            self.odd(today, "", "report", Oddity::UnknownApp)?;
             return Ok(Kept::Unknown);
         }
         if !known_version(&self.db, app, version)? {
-            self.odd(today, app, Oddity::UnknownVersion)?;
+            self.odd(today, app, "report", Oddity::UnknownVersion)?;
             return Ok(Kept::Unknown);
         }
         if self.report_bytes > MOST_REPORT_BYTES {
@@ -182,9 +197,10 @@ impl Store {
         Ok(Kept::Yes)
     }
 
-    pub fn odd(&self, day: &str, app: &str, what: Oddity) -> Result<()> {
+    /// `message` is `count` or `report`.
+    pub fn odd(&self, day: &str, app: &str, message: &str, what: Oddity) -> Result<()> {
         let app = if known_app(&self.db, app)? { app } else { "" };
-        odd(&self.db, day, app, what)
+        odd(&self.db, day, app, message, what)
     }
 
     /// Adds to how much of a day came from the busiest network. That is known only as long as the server runs, so after a restart
@@ -212,10 +228,11 @@ fn report_bytes(db: &Connection) -> Result<i64> {
     db.query_row("select coalesce(sum(octet_length(body)), 0) from reports", [], |row| row.get(0))
 }
 
-fn odd(db: &Connection, day: &str, app: &str, what: Oddity) -> Result<()> {
-    db.prepare_cached("insert into oddities values(?, ?, ?, 1) on conflict do update set n = n + 1")?.execute([
+fn odd(db: &Connection, day: &str, app: &str, message: &str, what: Oddity) -> Result<()> {
+    db.prepare_cached("insert into oddities values(?, ?, ?, ?, 1) on conflict do update set n = n + 1")?.execute([
         day,
         app,
+        message,
         what.text(),
     ])?;
     Ok(())

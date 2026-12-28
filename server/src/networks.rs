@@ -11,7 +11,7 @@ const COUNTS_A_SECOND: u32 = 10;
 const COUNTS_AT_ONCE: u32 = 600;
 const REPORTS_A_MINUTE: u32 = 10;
 const REPORTS_AT_ONCE: u32 = 60;
-/// About 2 MB for each app and day. Later networks only add to the total: one that sends a fifth of a day is among the first
+/// About 2 MB for each app and day
 const MOST_NETWORKS: usize = 100_000;
 
 type Network = u64;
@@ -26,6 +26,8 @@ pub struct Networks {
 #[derive(Default)]
 pub struct Shares {
     by_network: HashMap<Network, u32>,
+    /// Networks that sent no more than this were forgotten to make room, so any number may be too low by this much
+    forgotten: u32,
     pub largest: u32,
     /// Since they were last written down
     pub more: u32,
@@ -34,11 +36,13 @@ pub struct Shares {
 impl Shares {
     pub fn add(&mut self, network: Network) {
         self.more += 1;
-        if self.by_network.len() < MOST_NETWORKS || self.by_network.contains_key(&network) {
-            let n = self.by_network.entry(network).or_default();
-            *n += 1;
-            self.largest = self.largest.max(*n);
+        if self.by_network.len() >= MOST_NETWORKS && !self.by_network.contains_key(&network) {
+            self.forgotten += 1;
+            self.by_network.retain(|_, n| *n > self.forgotten);
         }
+        let n = self.by_network.entry(network).or_default();
+        *n += 1;
+        self.largest = self.largest.max(*n);
     }
 }
 
@@ -92,6 +96,15 @@ mod tests {
         assert_ne!(of("203.0.113.9"), of("203.0.114.9"));
         assert_eq!(of("2001:db8:1:2::3"), of("2001:db8:1:ffff::1"));
         assert_ne!(of("2001:db8:1::"), of("2001:db8:2::"));
+    }
+
+    #[test]
+    fn a_large_network_is_noticed_however_late_it_comes() {
+        let mut shares = Shares::default();
+        (0..MOST_NETWORKS as u64 * 2).for_each(|network| shares.add(network));
+        (0..30_000).for_each(|_| shares.add(u64::MAX));
+        assert_eq!(shares.largest, 30_000);
+        assert!(shares.by_network.len() <= MOST_NETWORKS);
     }
 
     #[test]

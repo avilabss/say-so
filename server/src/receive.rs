@@ -53,8 +53,8 @@ impl Receiver {
         (self.today)().format(DAY).expect("every day has a year, month and day")
     }
 
-    fn odd(&self, app: &str, what: Oddity) -> Result<(), Failed> {
-        Ok(self.store.lock().unwrap().odd(&self.today(), app, what)?)
+    fn odd(&self, app: &str, message: &str, what: Oddity) -> Result<(), Failed> {
+        Ok(self.store.lock().unwrap().odd(&self.today(), app, message, what)?)
     }
 }
 
@@ -84,17 +84,17 @@ async fn count(
 ) -> Answer {
     let network = receiver.networks.of(sender(&headers, peer));
     if !receiver.networks.may_count(network) {
-        receiver.odd("", Oddity::Limited)?;
+        receiver.odd("", "count", Oddity::Limited)?;
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     }
     let Read { message: count, unknown_fields } = match Count::read(&body) {
         Ok(read) => read,
         Err(Refused::Wrong(why)) => {
-            receiver.odd("", Oddity::Refused)?;
+            receiver.odd("", "count", Oddity::Refused)?;
             return Ok((StatusCode::BAD_REQUEST, why).into_response());
         }
         Err(Refused::TooNew) => {
-            receiver.odd("", Oddity::TooNew)?;
+            receiver.odd("", "count", Oddity::TooNew)?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
     };
@@ -102,10 +102,7 @@ async fn count(
     if count.day != today {
         return Ok((StatusCode::CONFLICT, Json(serde_json::json!({ "day": today }))).into_response());
     }
-    if unknown_fields {
-        receiver.odd(&count.app, Oddity::UnknownField)?;
-    }
-    if receiver.store.lock().unwrap().count(&count)? {
+    if receiver.store.lock().unwrap().count(&count, unknown_fields)? {
         receiver.shares.lock().unwrap().entry((today, count.app)).or_default().add(network);
     }
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -118,22 +115,22 @@ async fn report(
     body: Bytes,
 ) -> Answer {
     if !receiver.networks.may_report(receiver.networks.of(sender(&headers, peer))) {
-        receiver.odd("", Oddity::Limited)?;
+        receiver.odd("", "report", Oddity::Limited)?;
         return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
     }
     let Read { message: report, unknown_fields } = match Report::read(&body) {
         Ok(read) => read,
         Err(Refused::Wrong(why)) => {
-            receiver.odd("", Oddity::Refused)?;
+            receiver.odd("", "report", Oddity::Refused)?;
             return Ok((StatusCode::BAD_REQUEST, why).into_response());
         }
         Err(Refused::TooNew) => {
-            receiver.odd("", Oddity::TooNew)?;
+            receiver.odd("", "report", Oddity::TooNew)?;
             return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
         }
     };
     if unknown_fields {
-        receiver.odd(&report.app, Oddity::UnknownField)?;
+        receiver.odd(&report.app, "report", Oddity::UnknownField)?;
     }
     let kept = receiver.store.lock().unwrap().report(&report, &receiver.today())?;
     Ok(match kept {
@@ -297,7 +294,7 @@ mod tests {
             .db
             .execute_batch(
                 "with recursive i(n) as (select 1 union all select n + 1 from i where n < 50000)
-             insert into users select '2026-12-28', 'example', 'v' || n, 'ios', '', 0, 1, 0, 0, 0, 0 from i",
+             insert into users select '2026-12-28', 'example', 'v' || n, 'ios', '', 0, 1, 0, 0, 0, 0, 0 from i",
             )
             .unwrap();
         send(&receiver, "/count", sample("count/accepted/usual.json")).await;

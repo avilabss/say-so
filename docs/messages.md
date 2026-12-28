@@ -12,7 +12,8 @@ What an app sends and what the server answers. Installed apps send these for yea
 - The server ignores a field it doesn't know, never stores it, and raises an alarm. It understands every `v` ever released
   and is updated before any app that sends something new.
 - The app sends its own fixed `User-Agent`, no cookies and no `Accept-Language`. The server hands out no TLS tickets.
-- `app` and names of features: 1 to 40 of `a-z 0-9 _ -`. `version` and `build`: 1 to 32 of `A-Z a-z 0-9 . + - _`.
+- `app` and names of features: 1 to 40 of `a-z 0-9 _ -`. `version` and `build`: 1 to 32 of `A-Z a-z 0-9 . + - _`, but not
+  `other`: the server counts versions that it doesn't know under that.
 - `system`: `android`, `ios`, `ipados`, `linux`, `macos`, `windows`.
 - `system`, `arch`, `source` and `kind` can get new values, written like `app`. One the server doesn't know yet is no mistake: it answers
   as to an unknown app. The values of `first` and `used` are fixed.
@@ -20,7 +21,8 @@ What an app sends and what the server answers. Installed apps send these for yea
 
 ## `POST /count`: used today
 
-At most 4,096 bytes. Sent when the app comes to the front, at most once a day, and only after a yes.
+At most 4,096 bytes. Sent when the app comes to the front, at most once a day, and only after a yes. Should `used` make it longer
+than that, or than there is room to add `again`, the app leaves out all of `used`: a part of it would look like the whole.
 
 | Field | | Meaning |
 |---|---|---|
@@ -60,7 +62,8 @@ places of each stack until it fits.
 `version`, `build`, `system_version` and `device` are those of the moment it happened. A stored report is sent as it was written, even by
 a newer app. A place in `stack` is one of
 
-- `{"module":0,"at":130764}`: the module's place in `modules`, and the number its source gave, unchanged;
+- `{"module":0,"at":130764}`: the module's place in `modules`, and the number its source gave, unchanged. It is below 2^53,
+  as many readers of JSON know no larger whole numbers;
 - `{"name":"a.b.c","line":12}`: a function by its name in the shipped app, at most 256 bytes. `line` is optional, 1 to 4,294,967,295.
   A place that belongs to no file is `{"name":"unknown"}`, so that the others keep their position.
 
