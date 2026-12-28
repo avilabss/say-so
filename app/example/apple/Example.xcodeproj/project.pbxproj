@@ -1,0 +1,249 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+		A10000000000000000000001 /* Example.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Example.app; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		A10000000000000000000011 /* example_library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = example_library.swift; path = ../../target/xcode/example_library.swift; sourceTree = "<group>"; };
+		A10000000000000000000111 /* example_library.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* example_library.swift */; };
+		A10000000000000000000012 /* say_so.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = say_so.swift; path = ../../target/xcode/say_so.swift; sourceTree = "<group>"; };
+		A10000000000000000000112 /* say_so.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000012 /* say_so.swift */; };
+		A10000000000000000000013 /* SaySoApple.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SaySoApple.swift; path = ../../apple/SaySoApple.swift; sourceTree = "<group>"; };
+		A10000000000000000000113 /* SaySoApple.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* SaySoApple.swift */; };
+
+		A10000000000000000000002 /* Info.plist */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A10000000000000000000006 /* Example */;
+		};
+
+		A10000000000000000000003 /* Example */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A10000000000000000000002 /* Info.plist */,
+			);
+			path = Example;
+			sourceTree = "<group>";
+		};
+
+		A10000000000000000000004 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000003 /* Example */,
+				A10000000000000000000014 /* Library */,
+				A10000000000000000000005 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000000000000000000014 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000011 /* example_library.swift */,
+				A10000000000000000000012 /* say_so.swift */,
+				A10000000000000000000013 /* SaySoApple.swift */,
+			);
+			name = Library;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000005 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000001 /* Example.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		A10000000000000000000006 /* Example */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000000E /* Build configuration list for PBXNativeTarget "Example" */;
+			buildPhases = (
+				A10000000000000000000007 /* Build the library */,
+				A10000000000000000000008 /* Sources */,
+				A10000000000000000000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000003 /* Example */,
+			);
+			name = Example;
+			productName = Example;
+			productReference = A10000000000000000000001 /* Example.app */;
+			productType = "com.apple.product-type.application";
+		};
+
+		A1000000000000000000000A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = A1000000000000000000000D /* Build configuration list for PBXProject "Example" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A10000000000000000000004;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A10000000000000000000005 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000000000000000000006 /* Example */,
+			);
+		};
+
+		A10000000000000000000007 /* Build the library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build the library";
+			outputPaths = (
+				"$(SRCROOT)/../../target/xcode/example_library.swift",
+				"$(SRCROOT)/../../target/xcode/say_so.swift",
+				"$(SRCROOT)/../../target/xcode/$(PLATFORM_NAME)/libexample_library.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/build-library.sh\"\n";
+		};
+		A10000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000111 /* example_library.swift in Sources */,
+				A10000000000000000000112 /* say_so.swift in Sources */,
+				A10000000000000000000113 /* SaySoApple.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		A1000000000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A1000000000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A1000000000000000000000D /* Build configuration list for PBXProject "Example" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000000B /* Debug */,
+				A1000000000000000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		A1000000000000000000000E /* Build configuration list for PBXNativeTarget "Example" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000000F /* Debug */,
+				A10000000000000000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Example/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 1.4.0;
+				OTHER_LDFLAGS = "$(SRCROOT)/../../target/xcode/$(PLATFORM_NAME)/libexample_library.a";
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.sayso;
+				PRODUCT_MODULE_NAME = Example;
+				PRODUCT_NAME = Example;
+				SAY_SO_SERVER = "http://127.0.0.1:8080";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../target/xcode";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000000000000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Example/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 1.4.0;
+				OTHER_LDFLAGS = "$(SRCROOT)/../../target/xcode/$(PLATFORM_NAME)/libexample_library.a";
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.sayso;
+				PRODUCT_MODULE_NAME = Example;
+				PRODUCT_NAME = Example;
+				SAY_SO_SERVER = "http://127.0.0.1:8080";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../../target/xcode";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+	};
+	rootObject = A1000000000000000000000A /* Project object */;
+}

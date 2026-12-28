@@ -8,6 +8,7 @@ use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::System::EventLog::*;
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 
 /// Milliseconds, for each step of a request. Long enough for a bad connection, and nobody waits for it
 const TIMEOUT: i32 = 15_000;
@@ -19,10 +20,7 @@ pub struct Windows;
 
 impl Platform for Windows {
     fn device(&self) -> Device {
-        let mut version = windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW {
-            dwOSVersionInfoSize: size_of::<windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32,
-            ..Default::default()
-        };
+        let mut version = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
         // SAFETY: fills in what it gets, which says how large it is
         unsafe { RtlGetVersion(&mut version) };
         let build = version.dwBuildNumber;
@@ -91,8 +89,12 @@ unsafe fn post(url: &str, body: &[u8]) -> Posted {
         // None of the person's own passwords and certificates either
         let without =
             WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_KEEP_ALIVE;
-        let has_without =
-            WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&raw const without).cast(), size_of_val(&without) as u32);
+        let has_without = WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            (&raw const without).cast(),
+            size_of_val(&without) as u32,
+        );
         if has_without == 0 {
             return Posted::NotSent;
         }
@@ -188,15 +190,8 @@ impl Values {
         unsafe {
             EvtRender(which.0, event.0, EvtRenderEventValues, 0, null_mut(), &mut size, &mut count);
             let mut memory = vec![EVT_VARIANT::default(); (size as usize).div_ceil(size_of::<EVT_VARIANT>())];
-            let is_done = EvtRender(
-                which.0,
-                event.0,
-                EvtRenderEventValues,
-                size,
-                memory.as_mut_ptr().cast(),
-                &mut size,
-                &mut count,
-            ) != 0;
+            let is_done =
+                EvtRender(which.0, event.0, EvtRenderEventValues, size, memory.as_mut_ptr().cast(), &mut size, &mut count) != 0;
             is_done.then_some(Values { memory, count: count as usize })
         }
     }
@@ -242,10 +237,12 @@ impl SaySo {
         SaySo::start(app, folder, Arc::new(Windows))
     }
 
-    /// Notes an exception that nobody caught, for the next start. Only for programs built with Native AOT, as other code is in
+    /// Notes an exception that ends the app, for the next start. Only for programs built with Native AOT, as other code is in
     /// no file.
     pub fn threw_at(&self, errors: Vec<ThrownAt>) {
-        catch::is_noted();
+        if !catch::is_first() {
+            return;
+        }
         let mut crash = Crash { source: "dotnet".into(), kind: "exception", ..Default::default() };
         for ThrownAt { name, stack } in errors {
             let mut place = |place| {

@@ -8,6 +8,7 @@ type Header = libc::Elf64_Phdr;
 #[cfg(target_pointer_width = "32")]
 type Header = libc::Elf32_Phdr;
 
+/// A path as the system takes it, with a zero at its end
 pub type Path0 = CString;
 
 pub fn path0(path: PathBuf) -> Option<Path0> {

@@ -6,7 +6,7 @@ called an estimate.
 
 **In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
 sends short JSON messages of our own to one small server. That server adds up the counts, turns code positions into names,
-passes reports to GlitchTip and keeps the GitHub issues current. It adds about 74 KB to an app's download and runs on one
+passes reports to GlitchTip and keeps the GitHub issues current. It adds 63 to 76 KB to an app's download and runs on one
 server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
 
 ## In the app
@@ -15,22 +15,31 @@ The crate (MIT) holds everything that must be the same everywhere: messages, dat
 reach it through the UniFFI bindings they already have, a game engine through a plain C interface. The native part per
 system is one file that reads the system's crash record and posts the message with the system's own HTTP client.
 
-| Added to an app's core (**m**) | Android arm64, compressed | Windows x64, compressed |
-|---|---|---|
-| **Our crate, system's HTTP client** | **74 KB**, 18 of them its bindings for Kotlin | not yet |
-| The part of it that catches panics, alone | 18 KB | 16 KB |
-| Our crate, HTTP client in Rust (`ureq`) | 154 KB | 156 KB |
-| Sentry's Rust crate | 520 KB | 458 KB |
+| Added to an app's core (**m**) | Android arm64, compressed | iPhone, compressed | Windows x64, compressed |
+|---|---|---|---|
+| **Our crate, system's HTTP client** | **74 KB**, 18 of them its bindings for Kotlin | **63 KB** | **76 KB** |
+| The part of it that catches panics, alone | 18 KB | not needed | 16 KB |
+| Our crate, HTTP client in Rust (`ureq`) | 154 KB | | 156 KB |
+| Sentry's Rust crate | 520 KB | | 458 KB |
 
 The 74 KB are many small parts (**m**): the bindings 18, reading and writing JSON about 11, the rest is the rules themselves, what
 they need of Rust's standard library, and the tables for walking the stack. Dates and random numbers are under 1 KB. It was 100
 before saving the state was made once instead of for every setting, reports were kept as finished text, and two sorts, a map and a
 second printer for JSON were gone. Left out as not worth it: stronger optimisation (3 KB) and a JSON reader of our own.
 
-It starts on a thread of its own next to the app. The first picture of the example app comes after 271 ms with and without it on a
-Galaxy M30s from 2019; on the main thread it would be 22 ms later (**m**, median of 14 starts each), 11 of them for JNA registering
-the bindings. Reading Android's records took up to 13 ms (**m**) and is done on that thread too. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
-WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
+It starts on a thread of its own next to the app, so the first picture of the example app comes about as early as without it:
+
+| First picture (**m**) | Without | On its own thread | On the main thread |
+|---|---|---|---|
+| Galaxy M30s, Android 11 | 271 ms | 271 ms | 293 ms |
+| iPhone 8, iOS 16 | 264 ms | 277 ms | 290 ms |
+| iPhone 15, iOS 27 | 231 ms | 232 ms | 231 ms |
+| A fast Windows PC | 198 ms | 200 ms | 193 ms |
+
+These are medians of 12 to 14 starts each; single ones on the iPhone 8 differ by 15 ms either way. On Android, 11 ms of the last column
+are JNA registering the bindings. Reading Android's records took up to 13 ms and Windows' log 21 ms (**m**), on a thread of its own too.
+
+In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
 library of 168 KB (**m**).
 
 ### Catching crashes
@@ -41,10 +50,11 @@ library of 168 KB (**m**).
 | Android 8 to 11, Rust | Panic hook. Other native faults there are missed | Module and offset from its start | Galaxy M30s, Android 11 |
 | Android, Kotlin | Uncaught-exception handler: the system's record has no stack for these | Class, method, line, as R8 named them | Both phones |
 | Android 11 and newer, hangs | `ApplicationExitInfo` (ANR), main thread | Class, method, line | Both phones |
-| iPhone, iPad, Mac: Swift and Rust | MetricKit, at the next start | Binary UUID and offset from its start; the outermost entry is where it stopped | iOS 16 and 27, macOS 27: there within 0.1 s on iPhone and iPad |
-| Windows, C# (Native AOT) | `AppDomain.UnhandledException` | Address minus image base | Yes, in a console program. WinUI's own handler not yet |
-| Windows, native faults | Exception filter in Rust | Module and offset | The filter runs with a full stack, tried from C# |
-| Windows, forced aborts | The system's event log | Module and one offset, no stack | Yes |
+| iPhone, iPad, Mac: Swift and Rust | MetricKit, at the next start | Binary UUID and offset from its start | iPhone 8 with iOS 16, iPhone 15, iPad Pro and MacBook Pro with 27 |
+| Windows, C# (Native AOT) | `AppDomain.UnhandledException`, WinUI's `UnhandledException`, and the screen thread's `SynchronizationContext` | Address minus image base | A WinUI 3 app on Windows 11 |
+| Windows, Rust | Panic hook | Module and offset | The same app |
+| Windows, native faults | Exception filter in Rust | Module and offset | The same app, also a full stack. Not on WinUI's own thread, see below |
+| Windows, all else | The system's event log | Module and one offset, no stack | The same app |
 | Linux, Rust and native | Panic hook and signal handler | Build ID and offset | Yes, also with a full stack and after a call to nowhere |
 | GDScript | Godot's `Logger` with [`always_track_call_stacks`](https://docs.godotengine.org/en/4.8/classes/class_logger.html) | Script function and line | From the documentation |
 
@@ -52,7 +62,16 @@ library of 168 KB (**m**).
   native part copies positions only. Panic and exception messages are never read, because they often contain a file name.
 - **MetricKit doesn't need "Share With App Developers".** An iPhone 8 with that switch off still delivered (**m**). On the Mac
   it was on, so there we don't know.
-- **Hangs.** iOS 16 delivered one at once, iOS 27 and macOS nothing within 15 seconds (**m**). Windows and Linux record no
+- **MetricKit's gaps (**m**).** The process of iOS 16 that writes crash records learns of a new app only when it starts again, so
+  the first crashes after installing can be missed there. An overflow of the stack comes without a stack from iOS 16. The records
+  leave out the files' names, so the crate looks them up by UUID among the files that are loaded now.
+- **WinUI ends the app by itself (**m**).** An exception after an `await` on its thread reaches neither .NET's handler nor WinUI's own:
+  its message loop [ends the process first](https://github.com/microsoft/microsoft-ui-xaml/issues/5568). The thread's
+  `SynchronizationContext` sees it before that. What is put straight into its `DispatcherQueue`, and native faults on that thread, only
+  reach Windows' log. That names the instruction for a fault, but only WinUI's own file for an exception.
+- **Windows' log says nothing of the app's version.** The report takes the one that was last started. What the log says within 5
+  seconds of a crash that we noted ourselves is that same crash.
+- **Hangs.** iOS 16 delivered one at once, iOS 27 and macOS nothing within a minute or at the next start (**m**). Windows and Linux record no
   position. There a thread of ours would ask the screen's thread for a sign of life every 5 seconds while the app is in front,
   and note its stack after 5 without an answer. That comes last, once its battery cost is measured.
 - **A crash at every start** would never reach the question. After two in a row within 10 seconds, the question comes

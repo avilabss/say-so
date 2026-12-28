@@ -80,16 +80,14 @@ struct Failed {
     caller: *const u64,
 }
 
-/// For who has noted by another way what is about to end the process.
-#[cfg(windows)]
-pub fn is_noted() {
-    TAKEN.store(true, Ordering::Release);
+/// Whether nothing was noted yet. The first one counts: a panic ends in a signal, which says less.
+pub fn is_first() -> bool {
+    !TAKEN.swap(true, Ordering::AcqRel)
 }
 
-/// The first one counts: a panic ends in a signal, which says less.
 fn note_it(source: &str, what: Arguments, failed: Option<Failed>) {
-    let Some(ready) = READY.get().filter(|_| !TAKEN.swap(true, Ordering::AcqRel)) else { return };
-    // SAFETY: TAKEN lets only one in
+    let Some(ready) = READY.get().filter(|_| is_first()) else { return };
+    // SAFETY: `is_first` lets only one in
     let note = unsafe { &mut *NOTE.0.get() };
     if let Some(failed) = &failed {
         // Going back through the calls can fail as well, if the stack is damaged. Then this much is there already

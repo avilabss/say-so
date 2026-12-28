@@ -27,7 +27,10 @@ internal static class SaySoWindows
         if (SynchronizationContext.Current is { } context) SynchronizationContext.SetSynchronizationContext(new Watched(context));
     }
 
-    /// <summary>For what else gets to see an exception that nobody caught, such as WinUI's and WPF's UnhandledException.</summary>
+    /// <summary>
+    /// For what else gets to see an exception that nobody caught, such as WinUI's and WPF's UnhandledException. Only for one that
+    /// ends the app: nothing that happens after it is noted.
+    /// </summary>
     public static void Threw(Exception? error)
     {
         var errors = new List<ThrownAt>();

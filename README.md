@@ -7,8 +7,8 @@ Lets native apps report crashes and count their use, only after a yes and withou
   what was typed.
 - **Small.** It uses the crash record the system keeps anyway, and one small server is enough.
 
-In the works: the server counts and shows the numbers, and apps on Linux and Android count and report crashes. Next are Apple's systems and
-Windows, then names for the places in a report.
+In the works: the server counts and shows the numbers, and apps on Android, iPhone, iPad, Mac, Windows and Linux count and report
+crashes. Next are names for the places in a report.
 
 | | |
 |---|---|

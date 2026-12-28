@@ -1,2 +1,10 @@
 [bindings.kotlin]
 package_name = "sayso"
+
+# In Swift these are part of the app itself, where SwiftUI has an "App" too and the others are likely names. "Platform" would be
+# another, but UniFFI 0.32 then calls a C function that isn't there
+[bindings.swift.rename]
+App = "SaySoApp"
+Device = "SaySoDevice"
+Function = "SaySoFunction"
+Report = "SaySoReport"

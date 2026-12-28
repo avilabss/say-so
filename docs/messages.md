@@ -55,7 +55,7 @@ places of each stack until it fits.
 | `kind` | always | `panic`, `exception`, `fault`, `abort`, `hang`, or `problem` when a person wrote it |
 | `day` | always | When it happened, by the device's clock |
 | `times` | always | How often it happened before the first try, 1 to 4,294,967,295. Once more after that is a new report |
-| `modules` | optional | At most 64 program files: `id` (optional) is at most 64 of `0-9 a-f`: the build ID of an ELF file, the UUID of an Apple one, on Windows the PDB's GUID as it is printed and then its age in hex. `name` is the file's name without folders, at most 128 bytes |
+| `modules` | optional | At most 64 program files: `id` (optional) is at most 64 of `0-9 a-f`: the build ID of an ELF file, the UUID of an Apple one, on Windows the PDB's GUID as it is printed and then its age in hex. `name` is the file's name without folders, at most 128 bytes. On Windows it is the PDB's, except from `windows-event-log`, which knows the program file's name and no ID |
 | `errors` | always, but never with `problem` | 1 to 4. `errors[0]` is what happened, each next one the cause of the one before. `type` is the name of the signal or exception, or a code, never its message: at most 128 bytes without spaces and slashes. `stack` is at most 128 places, may be empty, and starts where it stopped |
 | `note` | always with `problem`, else optional | What the person wrote, 1 to 4,000 bytes. The only free text |
 
@@ -75,7 +75,7 @@ server can't check that, so whoever writes the part for a system has to.
 | `source` | `at` | The places after the first |
 |---|---|---|
 | `android-exit-info` | The record's `rel_pc`: the ELF file's own address | Already moved back into the call |
-| `metrickit` | `offsetIntoBinaryTextSegment`: from the start of the image | Return addresses |
+| `metrickit` | `offsetIntoBinaryTextSegment`: from the start of the image | Return addresses, in a `hang` already moved back into the call |
 | `panic-hook` | The ELF file's own address on Android and Linux. On Windows from the start of the image. The first places are the hook and Rust's panic | Return addresses, the first too |
 | `signal` | The ELF file's own address. The first is the instruction that failed | Return addresses |
 | `windows-filter` | From the start of the image | Return addresses |

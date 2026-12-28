@@ -113,6 +113,17 @@ pub struct Crash {
     pub errors: Vec<Mistake>,
 }
 
+/// The kind of crash, by its signal's name or code.
+pub fn kind_of(what: &str) -> &'static str {
+    match what {
+        "panic" => "panic",
+        "hang" => "hang",
+        // The second is how Windows calls it, the third what it does when a part of the system can't go on
+        "SIGABRT" | "c0000409" | "c000027b" => "abort",
+        _ => "fault",
+    }
+}
+
 impl Crash {
     /// The number of a module, which is added if it is new. None if there are too many already.
     pub fn module(&mut self, id: &str, path: &str) -> Option<usize> {

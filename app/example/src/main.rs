@@ -1,5 +1,5 @@
-//! An app in a terminal. Run it with SAY_SO_SERVER set to the address of a server that knows "example" 1.4.0.
-use say_so::{App, Linux, Reporting, SaySo};
+//! An app in a terminal, on Linux and Windows. Run it with SAY_SO_SERVER set to the address of a server that knows "example" 1.4.0.
+use say_so::{App, Reporting, SaySo};
 use std::error::Error;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -12,14 +12,19 @@ panic, fault, nowhere, overflow, abort: crash
 quit";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let folder = std::env::var("SAY_SO_FOLDER").unwrap_or("/tmp/say-so-example".into());
+    let folder =
+        std::env::var("SAY_SO_FOLDER").unwrap_or_else(|_| std::env::temp_dir().join("say-so-example").to_string_lossy().into());
     let app = App {
         server: std::env::var("SAY_SO_SERVER")?,
         name: "example".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         build: "1".into(),
     };
-    let say_so = SaySo::start(app, folder, Arc::new(Linux::new()));
+    #[cfg(windows)]
+    let platform = say_so::Windows;
+    #[cfg(target_os = "linux")]
+    let platform = say_so::Linux::new();
+    let say_so = SaySo::start(app, folder, Arc::new(platform));
 
     if say_so.should_ask_first() {
         println!("(asked before anything else, as the last starts failed)");

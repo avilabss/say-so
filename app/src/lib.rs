@@ -3,6 +3,8 @@
 //! [`SaySo::start`] first of all, then [`SaySo::came_to_front`] whenever the app does. README.md shows the rest.
 #[cfg(any(target_os = "android", test))]
 mod android;
+#[cfg(target_vendor = "apple")]
+mod apple;
 #[cfg(any(target_os = "android", target_os = "linux", windows))]
 mod catch;
 mod counting;
@@ -10,11 +12,14 @@ mod file;
 #[cfg(target_os = "linux")]
 mod linux;
 mod messages;
+#[cfg(any(target_os = "android", target_os = "linux", windows))]
 mod note;
 mod reports;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_vendor = "apple")]
+pub use apple::{Offset, Recorded};
 #[cfg(target_os = "linux")]
 pub use linux::Linux;
 pub use reports::Reporting;
@@ -38,8 +43,8 @@ uniffi::setup_scaffolding!();
 /// An app that ends sooner than that has probably crashed while it started
 const SHORT_START: Duration = Duration::from_secs(10);
 /// Milliseconds. What the system records so soon after the crate's own note is the end of the same crash: Windows' log is
-/// written by another process, after it has looked at the app
-const SAME_CRASH: i64 = 10_000;
+/// written by another process, on a fast PC within a second
+const SAME_CRASH: i64 = 5_000;
 
 /// Which app this is, and where its messages go
 #[derive(Debug, Clone)]
@@ -146,6 +151,23 @@ impl Origin {
         let (version, build) = (parts.next()?, parts.next()?);
         Some(Origin { version, build, system_version: parts.next().unwrap_or_default() })
     }
+}
+
+/// The crash in a [`SystemCrash::record`].
+#[cfg(any(target_os = "android", test))]
+fn read(hang: bool, record: &[u8]) -> Option<Crash> {
+    if hang { android::hang(&String::from_utf8_lossy(record)) } else { android::native_crash(record) }
+}
+
+#[cfg(all(windows, not(test)))]
+fn read(_: bool, record: &[u8]) -> Option<Crash> {
+    note::read(str::from_utf8(record).ok()?.lines())
+}
+
+/// The others have none to ask for
+#[cfg(not(any(target_os = "android", windows, test)))]
+fn read(_: bool, _: &[u8]) -> Option<Crash> {
+    None
 }
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
@@ -304,7 +326,13 @@ impl SaySo {
 
     /// True after two starts in a row that failed. Then ask before anything else loads, or the person never gets to answer.
     pub fn should_ask_first(&self) -> bool {
-        self.in_trouble && self.crash_to_ask_about().is_some()
+        // MetricKit tells of a crash within 0.1 s, but nothing says that there was none
+        let tries = if cfg!(target_vendor = "apple") { 20 } else { 1 };
+        self.in_trouble
+            && (0..tries).any(|i| {
+                thread::sleep(Duration::from_millis(if i > 0 { 50 } else { 0 }));
+                self.crash_to_ask_about().is_some()
+            })
     }
 
     /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`].
@@ -356,11 +384,7 @@ impl SaySo {
 
             let recorded =
                 self.platform.crashes(self.reports.read().seen).into_iter().map(|SystemCrash { at, origin, hang, record }| {
-                    #[cfg(any(target_os = "android", test))]
-                    let crash =
-                        if hang { android::hang(&String::from_utf8_lossy(&record)) } else { android::native_crash(&record) };
-                    #[cfg(not(any(target_os = "android", test)))]
-                    let crash = str::from_utf8(&record).ok().filter(|_| !hang).and_then(|text| note::read(text.lines()));
+                    let crash = read(hang, &record);
                     // Windows keeps none, but there it was most likely the version that was last started
                     let last = || self.last.clone().filter(|_| cfg!(windows));
                     // Without an origin it is from before the app had this crate, and nobody knows from which version

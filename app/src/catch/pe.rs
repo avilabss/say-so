@@ -7,6 +7,7 @@ use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_A
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, RtlPcToFileHeader};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+/// A path as Windows takes it, with a zero at its end
 pub type Path0 = Vec<u16>;
 
 pub fn path0(path: PathBuf) -> Option<Path0> {
@@ -87,7 +88,8 @@ impl Image {
             let (kind, len, at) = (number(entry + 12), number(entry + 16), number(entry + 20));
             let is_inside = len > 24 && at.checked_add(len).is_some_and(|end| end <= size);
             // SAFETY: inside the file, which stays while its code runs
-            (kind == 2 && is_inside).then(|| unsafe { std::slice::from_raw_parts((start + u64::from(at)) as *const u8, len as usize) })
+            (kind == 2 && is_inside)
+                .then(|| unsafe { std::slice::from_raw_parts((start + u64::from(at)) as *const u8, len as usize) })
         });
         Some(Image { start, size: size.into(), pdb: pdb.filter(|pdb| pdb.starts_with(b"RSDS")).unwrap_or_default() })
     }

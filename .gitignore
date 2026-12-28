@@ -4,3 +4,4 @@ target/
 app/example/android/build/
 app/example/windows/bin/
 app/example/windows/obj/
+app/example/apple/build/
