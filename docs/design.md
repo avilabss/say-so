@@ -6,7 +6,7 @@ called an estimate.
 
 **In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
 sends short JSON messages of our own to one small server. That server adds up the counts, turns code positions into names,
-passes reports to GlitchTip and keeps the GitHub issues current. It adds 63 to 76 KB to an app's download and runs on one
+passes reports to GlitchTip and keeps the GitHub issues current. It adds 64 to 80 KB to an app's download and runs on one
 server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
 
 ## In the app
@@ -17,12 +17,12 @@ system is one file that reads the system's crash record and posts the message wi
 
 | Added to an app's core (**m**) | Android arm64, compressed | iPhone, compressed | Windows x64, compressed |
 |---|---|---|---|
-| **Our crate, system's HTTP client** | **74 KB**, 18 of them its bindings for Kotlin | **63 KB** | **76 KB** |
+| **Our crate, system's HTTP client** | **76 KB**, about 18 of them its bindings for Kotlin | **64 KB** | **80 KB** |
 | The part of it that catches panics, alone | 18 KB | not needed | 16 KB |
 | Our crate, HTTP client in Rust (`ureq`) | 154 KB | | 156 KB |
 | Sentry's Rust crate | 520 KB | | 458 KB |
 
-The 74 KB are many small parts (**m**): the bindings 18, reading and writing JSON about 11, the rest is the rules themselves, what
+The 76 KB are many small parts (**m**): the bindings about 18, reading and writing JSON about 11, the rest is the rules themselves, what
 they need of Rust's standard library, and the tables for walking the stack. Dates and random numbers are under 1 KB. It was 100
 before saving the state was made once instead of for every setting, reports were kept as finished text, and two sorts, a map and a
 second printer for JSON were gone. Left out as not worth it: stronger optimisation (3 KB) and a JSON reader of our own.
@@ -226,7 +226,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 
 | Instead | Why not |
 |---|---|
-| Sentry's libraries in the app | 520 KB instead of 74, a server name, messages and IDs to switch off, and their format in our apps for years |
+| Sentry's libraries in the app | 520 KB instead of 76, a server name, messages and IDs to switch off, and their format in our apps for years |
 | Minidumps | Contain memory, and with it what people typed. 116 KB more on Android |
 | Our own crash handler everywhere | Unneeded where the system records crashes itself, and one more thing that can fail in a broken program |
 | Letting GlitchTip find the names | It can, but groups by what the app sends, and a sender's own words could reach a public issue |
