@@ -1,20 +1,25 @@
 //! Lets an app report crashes and count its use, only after a yes and without tracking anyone.
 //!
 //! [`SaySo::start`] first of all, then [`SaySo::came_to_front`] whenever the app does. README.md shows the rest.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg(any(target_os = "android", test))]
 mod android;
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(target_os = "android", target_os = "linux", windows))]
 mod catch;
 mod counting;
 mod file;
 #[cfg(target_os = "linux")]
 mod linux;
 mod messages;
+mod note;
 mod reports;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::Linux;
 pub use reports::Reporting;
+#[cfg(windows)]
+pub use windows::{ThrownAt, Windows};
 
 use counting::{About, Answer, Counting, day_from, day_of, text_of};
 use file::{Kept, lock};
@@ -32,6 +37,9 @@ uniffi::setup_scaffolding!();
 
 /// An app that ends sooner than that has probably crashed while it started
 const SHORT_START: Duration = Duration::from_secs(10);
+/// Milliseconds. What the system records so soon after the crate's own note is the end of the same crash: Windows' log is
+/// written by another process, after it has looked at the app
+const SAME_CRASH: i64 = 10_000;
 
 /// Which app this is, and where its messages go
 #[derive(Debug, Clone)]
@@ -151,6 +159,8 @@ pub struct SaySo {
     counting: Kept<Counting>,
     reports: Kept<Reports>,
     collected: Once,
+    /// What was running at the last start
+    last: Option<Origin>,
     /// Whether the last two starts ended within seconds
     in_trouble: bool,
     started_before: bool,
@@ -170,7 +180,7 @@ impl SaySo {
         // Android keeps up to 128 bytes of `Origin::text`: 7 before the version, 32 for it, 32 for the build, 2 between
         let system_version = device.version[..device.version.floor_char_boundary(55)].to_owned();
         let origin = Origin { version: version(&app.version), build: version(&app.build), system_version };
-        #[cfg(any(target_os = "android", target_os = "linux"))]
+        #[cfg(any(target_os = "android", target_os = "linux", windows))]
         if !device.notes_native_crashes {
             catch::install(&folder, &origin);
         }
@@ -178,10 +188,12 @@ impl SaySo {
         let (counting, reports) =
             (Kept::<Counting>::new(folder.join("counting.json")), Kept::<Reports>::new(folder.join("reports.json")));
         let started_before = counting.change(|counting| std::mem::replace(&mut counting.started_before, true)).unwrap_or(false);
-        let short_starts = reports.change(|reports| {
-            reports.short_starts = reports.short_starts.saturating_add(1);
-            reports.short_starts - 1
-        });
+        let (short_starts, last) = reports
+            .change(|reports| {
+                reports.short_starts = reports.short_starts.saturating_add(1);
+                (reports.short_starts - 1, std::mem::replace(&mut reports.last, origin.text()))
+            })
+            .unwrap_or_default();
         let say_so = Arc::new(SaySo {
             server: app.server.trim_end_matches('/').to_owned(),
             about: About {
@@ -200,7 +212,8 @@ impl SaySo {
             counting,
             reports,
             collected: Once::new(),
-            in_trouble: short_starts.unwrap_or(0) >= 2,
+            in_trouble: short_starts >= 2,
+            last: Origin::read(&last),
             started_before,
             task_finished: AtomicBool::new(false),
         });
@@ -336,22 +349,28 @@ impl SaySo {
     /// Makes reports of what happened before this start.
     fn collect(&self) {
         self.collected.call_once(|| {
-            #[cfg(any(target_os = "android", target_os = "linux"))]
+            #[cfg(any(target_os = "android", target_os = "linux", windows))]
             let noted = catch::collect(&self.folder);
-            #[cfg(not(any(target_os = "android", target_os = "linux")))]
-            let noted = vec![];
+            #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
+            let noted: Vec<(Origin, i64, Crash)> = vec![];
 
             let recorded =
                 self.platform.crashes(self.reports.read().seen).into_iter().map(|SystemCrash { at, origin, hang, record }| {
+                    #[cfg(any(target_os = "android", test))]
                     let crash =
                         if hang { android::hang(&String::from_utf8_lossy(&record)) } else { android::native_crash(&record) };
+                    #[cfg(not(any(target_os = "android", test)))]
+                    let crash = str::from_utf8(&record).ok().filter(|_| !hang).and_then(|text| note::read(text.lines()));
+                    // Windows keeps none, but there it was most likely the version that was last started
+                    let last = || self.last.clone().filter(|_| cfg!(windows));
                     // Without an origin it is from before the app had this crate, and nobody knows from which version
-                    (at, str::from_utf8(&origin).ok().and_then(Origin::read).zip(crash))
+                    (at, str::from_utf8(&origin).ok().and_then(Origin::read).or_else(last).zip(crash))
                 });
             let mut recorded: Vec<_> = recorded.collect();
             let _ = self.reports.change(|reports| {
                 reports.drop_drafts();
                 for (origin, at, crash) in noted {
+                    reports.seen = reports.seen.max(at * 1000 + SAME_CRASH);
                     reports.add(self.message(origin, at, crash));
                 }
                 // The oldest first. A sort would add 2 KB to an app's download, and Android keeps 16 per app

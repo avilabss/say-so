@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>Example</RootNamespace>
+    <Version>1.4.0</Version>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <RustTarget>x86_64-pc-windows-msvc</RustTarget>
+    <RustTarget Condition="'$(RuntimeIdentifier)' == 'win-arm64'">aarch64-pc-windows-msvc</RustTarget>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <!-- Publishing forgets the resource index without it, and the program ends before its window opens -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- Its code is then in the program's file, so that a report can say where it stopped -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- UniFFI's C# side needs it -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <Compile Include="..\..\windows\SaySoWindows.cs" />
+  </ItemGroup>
+
+  <!-- The library and its C# side -->
+  <Target Name="BuildLibrary" BeforeTargets="BeforeBuild">
+    <PropertyGroup>
+      <Rust>$(MSBuildProjectDirectory)\..\..</Rust>
+      <Generator>$(Rust)\target\uniffi-bindgen-cs</Generator>
+      <Library>$(Rust)\target\$(RustTarget)\release\example_library.dll</Library>
+      <CSharp>$(Rust)\target\csharp</CSharp>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(Rust)" Command="cargo build --quiet --release --package example-library --target $(RustTarget)" />
+    <!-- Its version belongs to that of uniffi in Cargo.toml -->
+    <Exec Condition="!Exists('$(Generator)')" Command="cargo install --quiet uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 --root &quot;$(Generator)&quot;" />
+    <Exec WorkingDirectory="$(Rust)" Command="&quot;$(Generator)\bin\uniffi-bindgen-cs&quot; --no-format --library &quot;$(Library)&quot; --out-dir &quot;$(CSharp)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(CSharp)\*.cs" />
+      <Content Include="$(Library)" Link="example_library.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

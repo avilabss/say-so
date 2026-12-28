@@ -2,3 +2,5 @@ target/
 .env
 .gradle/
 app/example/android/build/
+app/example/windows/bin/
+app/example/windows/obj/

@@ -1,109 +1,31 @@
-//! Notes where the app was when it stopped. Runs while the process is broken, so it neither allocates nor waits for anything:
-//! it writes numbers into a buffer that was there all along, and that into a file. The next start makes a report of it.
-use crate::Origin;
-use crate::messages::{Crash, MOST_MODULES, MOST_PLACES, Mistake, Place};
-use std::cell::UnsafeCell;
-use std::ffi::{CStr, CString, c_void};
-use std::fmt::Write;
-use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fs, panic, process, slice};
-
-/// 64 modules at up to 197 bytes, 128 places at up to 25 and the first lines at up to 160 make 16 KB, so nothing is ever cut
-const SIZE: usize = 20 << 10;
+//! For Android and Linux: which files the places are in, and Linux's signals.
+use super::*;
+use std::ffi::CStr;
+use std::slice;
 
 #[cfg(target_pointer_width = "64")]
 type Header = libc::Elf64_Phdr;
 #[cfg(target_pointer_width = "32")]
 type Header = libc::Elf32_Phdr;
 
-struct Ready {
-    file: CString,
-    /// The first line of the file
-    origin: String,
-    /// The loader doesn't tell it for the program itself
-    program: CString,
+pub type Path0 = CString;
+
+pub fn path0(path: PathBuf) -> Option<Path0> {
+    CString::new(path.into_os_string().into_encoded_bytes()).ok()
 }
 
-struct Note {
-    text: [u8; SIZE],
-    len: usize,
-    places: [u64; MOST_PLACES],
-    /// The module that each place is in, counted from 1. All zeros at first, so that the program's file needn't hold this buffer
-    modules: [u8; MOST_PLACES],
-    count: usize,
-}
-
-struct Shared(UnsafeCell<Note>);
-// SAFETY: only who sets TAKEN touches it, and that is never undone
-unsafe impl Sync for Shared {}
-
-static NOTE: Shared = Shared(UnsafeCell::new(Note { text: [0; SIZE], len: 0, places: [0; _], modules: [0; _], count: 0 }));
-static TAKEN: AtomicBool = AtomicBool::new(false);
-static READY: OnceLock<Ready> = OnceLock::new();
-
-impl Write for Note {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        let part = self.text.get_mut(self.len..self.len + text.len()).ok_or(std::fmt::Error)?;
-        part.copy_from_slice(text.as_bytes());
-        self.len += text.len();
-        Ok(())
-    }
-}
-
-/// Notes Rust's panics, and on Linux the faults of all code. Android notes those itself.
-pub fn install(folder: &Path, origin: &Origin) {
-    let program = std::env::current_exe().ok().and_then(|path| CString::new(path.file_name()?.as_encoded_bytes()).ok());
-    let Ok(file) = CString::new(folder.join(format!("crash-{}", process::id())).into_os_string().into_encoded_bytes()) else {
-        return;
-    };
-    if READY.set(Ready { file, origin: origin.text(), program: program.unwrap_or_default() }).is_err() {
-        return; // Once is enough
-    }
-    let others = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        note("panic", None);
-        others(info);
-    }));
-    #[cfg(target_os = "linux")]
-    signals::install();
-}
-
-/// Where a signal says that it failed
-struct Failed {
-    at: u64,
-    /// Where the processor keeps the place after the last call: that of the caller, if nothing has run since
-    caller: *const u64,
-}
-
-/// The first one counts: a panic ends in a signal, which says less.
-fn note(what: &str, failed: Option<Failed>) {
-    let Some(ready) = READY.get().filter(|_| !TAKEN.swap(true, Ordering::AcqRel)) else { return };
-    // SAFETY: TAKEN lets only one in
-    let note = unsafe { &mut *NOTE.0.get() };
-    if let Some(failed) = &failed {
-        // Going back through the calls can fail as well, if the stack is damaged. Then this much is there already
-        note.places[0] = failed.at;
-        note.count = 1;
-        note.write(ready, what);
-        if note.modules[0] == 0 {
-            // A call to a place without code, where there is no way back to look for. Only the last step can be told
-            note.places[..2].copy_from_slice(&[failed.at, look_at(failed.caller)]);
-            note.count = 2;
-            return note.write(ready, what);
-        }
-    }
-    note.count = 0;
-    // SAFETY: the lock that the safe version takes may be held by the code that failed
-    unsafe { backtrace::trace_unsynchronized(|frame| note.add(frame.ip() as u64, failed.as_ref())) };
-    if note.count > 0 {
-        note.write(ready, what);
+/// Without the standard library, which allocates to open a file.
+pub fn write_file(path: &Path0, text: &[u8]) {
+    // SAFETY: the path ends in a zero, the text is as long as it says
+    unsafe {
+        let file = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o600);
+        libc::write(file, text.as_ptr().cast(), text.len());
+        libc::close(file);
     }
 }
 
 /// What is in memory there, or 0. Asks the system to copy it, as a damaged pointer would end the process.
-fn look_at(place: *const u64) -> u64 {
+pub fn look_at(place: *const u64) -> u64 {
     let mut found = 0_u64;
     let to = libc::iovec { iov_base: (&raw mut found).cast(), iov_len: 8 };
     let from = libc::iovec { iov_base: place.cast_mut().cast(), iov_len: 8 };
@@ -112,45 +34,17 @@ fn look_at(place: *const u64) -> u64 {
     found
 }
 
-impl Note {
-    /// In a signal, the calls until the one that failed are those of this file. False when there is no more to come.
-    fn add(&mut self, at: u64, failed: Option<&Failed>) -> bool {
-        if self.count == 0 && failed.is_some_and(|failed| at != failed.at) {
-            return true;
-        }
-        if at == 0 {
-            return false; // Nobody called the first function
-        }
-        self.places[self.count] = at;
-        self.count += 1;
-        self.count < MOST_PLACES
-    }
-
-    fn write(&mut self, ready: &Ready, what: &str) {
-        self.len = 0;
-        self.modules = [0; _];
-        // SAFETY: plain calls that are allowed in a signal
-        let now = unsafe { libc::time(std::ptr::null_mut()) };
-        let _ = write!(self, "{}\n{what} {now}\n", ready.origin);
-        let mut modules = Modules { note: self, program: &ready.program, found: 0 };
-        // SAFETY: the callback gets back the pointer given here
-        unsafe { libc::dl_iterate_phdr(Some(Modules::each), (&raw mut modules).cast()) };
-        for i in 0..self.count {
-            let (module, place) = (self.modules[i], self.places[i]);
-            let _ = if module == 0 { self.write_str("-\n") } else { writeln!(self, "{module} {place}") };
-        }
-        // SAFETY: the path ends in a zero, the text is as long as it says
-        unsafe {
-            let file = libc::open(ready.file.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o600);
-            libc::write(file, self.text.as_ptr().cast(), self.len);
-            libc::close(file);
-        }
-    }
+/// Notes the files that the places are in, and makes the places count from their start.
+pub fn find_modules(note: &mut Note, program: &str) {
+    let mut modules = Modules { note, program, found: 0 };
+    // SAFETY: the callback gets back the pointer given here
+    unsafe { libc::dl_iterate_phdr(Some(Modules::each), (&raw mut modules).cast()) };
 }
 
 struct Modules<'a> {
     note: &'a mut Note,
-    program: &'a CStr,
+    /// The loader doesn't tell it for the program itself
+    program: &'a str,
     found: u8,
 }
 
@@ -193,9 +87,9 @@ impl Modules<'_> {
         }
         // SAFETY: a text that ends in a zero, or nothing
         let path = if info.dlpi_name.is_null() { c"" } else { unsafe { CStr::from_ptr(info.dlpi_name) } };
-        let path = if path.is_empty() { this.program } else { path }.to_bytes();
-        let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
-        let _ = writeln!(this.note, " {}", str::from_utf8(&name[..name.len().min(128)]).unwrap_or_default());
+        let name = path.to_bytes().rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+        let name = if name.is_empty() { this.program } else { str::from_utf8(name).unwrap_or_default() };
+        let _ = writeln!(this.note, " {}", &name[..name.floor_char_boundary(128)]);
         0
     }
 }
@@ -218,7 +112,7 @@ fn build_id(mut notes: &[u8]) -> &[u8] {
 }
 
 #[cfg(target_os = "linux")]
-mod signals {
+pub mod signals {
     use super::*;
     use std::mem::{MaybeUninit, zeroed};
     use std::ptr::null_mut;
@@ -256,7 +150,7 @@ mod signals {
         // SAFETY: the system passes both, and the calls are allowed in a signal
         unsafe {
             if let Some(timer) = limit_time() {
-                note(CAUGHT[which].1, failed(context));
+                note_it("signal", format_args!("{}", CAUGHT[which].1), failed(context));
                 libc::syscall(libc::SYS_timer_delete, timer);
             }
             // Then all goes on as if this had never been here: with the handler from before, or the end of the process
@@ -305,44 +199,4 @@ mod signals {
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         return None;
     }
-}
-
-/// What earlier processes noted, with the second in which it happened. Takes the files away.
-pub fn collect(folder: &Path) -> Vec<(Origin, i64, Crash)> {
-    let mut found = vec![];
-    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if file.file_name().as_encoded_bytes().starts_with(b"crash-") {
-            let text = fs::read_to_string(file.path());
-            // One that can't be removed would be reported at every start
-            if fs::remove_file(file.path()).is_ok() {
-                found.extend(text.ok().and_then(|text| read(&text)));
-            }
-        }
-    }
-    found
-}
-
-fn read(text: &str) -> Option<(Origin, i64, Crash)> {
-    let mut lines = text.lines();
-    let origin = Origin::read(lines.next()?)?;
-    let (what, when) = lines.next()?.split_once(' ')?;
-    let mut crash = match what {
-        "panic" => Crash { source: "panic-hook".into(), kind: "panic", ..Default::default() },
-        "SIGABRT" => Crash { source: "signal".into(), kind: "abort", ..Default::default() },
-        _ => Crash { source: "signal".into(), kind: "fault", ..Default::default() },
-    };
-    let mut numbers = vec![];
-    let mut stack = vec![];
-    for line in lines {
-        if let Some((id, name)) = line.strip_prefix("m ").and_then(|line| line.split_once(' ')) {
-            numbers.push(crash.module(id, name));
-        } else {
-            let place = line.split_once(' ').and_then(|(module, at)| {
-                Some(Place::code((*numbers.get(module.parse::<usize>().ok()?.checked_sub(1)?)?)?, at.parse().ok()?))
-            });
-            stack.push(place.unwrap_or(Place::named("", None)));
-        }
-    }
-    crash.errors.push(Mistake { kind: what.into(), stack });
-    Some((origin, when.parse().ok()?, crash))
 }

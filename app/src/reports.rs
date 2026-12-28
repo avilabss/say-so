@@ -23,6 +23,8 @@ pub struct Reports {
     pub reporting: Reporting,
     /// When the newest crash that the system recorded and we have seen was, in milliseconds since 1970
     pub seen: i64,
+    /// What was running at the last start, as [`crate::Origin`] writes it. Windows' log doesn't tell
+    pub last: String,
     /// Starts in a row that ended within seconds
     pub short_starts: u8,
     pub waiting: Vec<Waiting>,
