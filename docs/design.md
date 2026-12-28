@@ -1,0 +1,242 @@
+# Say So: design
+
+Say So lets a native app report crashes and count its use, after a yes and without tracking anyone. This is the plan before
+the build. Numbers marked **m** were measured in December 2026 with throwaway code on real devices, the rest is cited or
+called an estimate.
+
+**In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
+sends short JSON messages of our own to one small server. That server adds up the counts, turns code positions into names,
+passes reports to GlitchTip and keeps the GitHub issues current. It adds about 18 KB to an app's download and runs on one
+server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
+
+## In the app
+
+The crate (MIT) holds everything that must be the same everywhere: messages, dates, consent, what is kept on the device. Apps
+reach it through the UniFFI bindings they already have, a game engine through a plain C interface. The native part per
+system is one file that reads the system's crash record and posts the message with the system's own HTTP client.
+
+| Added to an app's core (**m**) | Android arm64, compressed | Windows x64, compressed |
+|---|---|---|
+| **Our crate, system's HTTP client** | **18 KB** | **16 KB** |
+| Our crate, HTTP client in Rust (`ureq`) | 154 KB | 156 KB |
+| Sentry's Rust crate | 520 KB | 458 KB |
+
+Starting it takes 0.1 to 1 ms and about 0.5 MB of memory (**m**, Linux and Mac). Reading Android's records takes 7 to 13 ms
+(**m**) and belongs on a background thread. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
+WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
+library of 168 KB (**m**).
+
+### Catching crashes
+
+| Where | How | Position in the code | Shown to work |
+|---|---|---|---|
+| Android 12 and newer, native and Rust | `ApplicationExitInfo`, the system's record | Module build ID and `rel_pc` | Galaxy S22, Android 16 |
+| Android 8 to 11, Rust | Panic hook. Other native faults there are missed | Module and offset from its start | Galaxy M30s, Android 11 |
+| Android, Kotlin | Uncaught-exception handler: the system's record has no stack for these | Class, method, line | The gap, not yet the handler |
+| Android 11 and newer, hangs | `ApplicationExitInfo` (ANR), main thread | Class, method, line | Both phones |
+| iPhone, iPad, Mac: Swift and Rust | MetricKit, at the next start | Binary UUID and offset from its start; the outermost entry is where it stopped | iOS 16 and 27, macOS 27: there within 0.1 s on iPhone and iPad |
+| Windows, C# (Native AOT) | `AppDomain.UnhandledException` | Address minus image base | Yes, in a console program. WinUI's own handler not yet |
+| Windows, native faults | Exception filter in Rust | Module and offset | The filter runs with a full stack, tried from C# |
+| Windows, forced aborts | The system's event log | Module and one offset, no stack | Yes |
+| Linux, Rust and native | Panic hook and signal handler | Build ID and offset | Yes |
+| GDScript | Godot's `Logger` with [`always_track_call_stacks`](https://docs.godotengine.org/en/4.8/classes/class_logger.html) | Script function and line | From the documentation |
+
+- **The system's record holds too much.** Android's was 280 KB, with the panic text, file paths and 140 open files (**m**). The
+  native part copies positions only. Panic and exception messages are never read, because they often contain a file name.
+- **MetricKit doesn't need "Share With App Developers".** An iPhone 8 with that switch off still delivered (**m**). On the Mac
+  it was on, so there we don't know.
+- **Hangs.** iOS 16 delivered one at once, iOS 27 and macOS nothing within 15 seconds (**m**). Windows and Linux record no
+  position. There a thread of ours would ask the screen's thread for a sign of life every 5 seconds while the app is in front,
+  and note its stack after 5 without an answer. That comes last, once its battery cost is measured.
+- **A crash at every start** would never reach the question. After two in a row within 10 seconds, the question comes
+  before anything else loads.
+
+**Symbols.** Each release build keeps its symbols and uploads them to our server: line tables for Rust, dSYM, PDB, the R8 mapping
+file, the list of scripts. The shipped files don't grow (**m**). Rust libraries for Android need
+`-C link-arg=-Wl,--build-id=sha1`, otherwise they carry no ID to match (**m**). Godot offers symbols for its
+[official Android templates](https://docs.godotengine.org/en/stable/tutorials/platform/android/resolving_crashes_on_android.html);
+for other systems the engine has to be built with them.
+
+## The messages
+
+JSON, because the person is shown exactly what is sent. A new connection costs 6.7 KB (**m**) and a message about 200 bytes, so a
+denser format would save nothing.
+
+`POST /count`
+```json
+{"v":1, "app":"example", "version":"1.4.0", "system":"android", "system_version":"16",
+ "day":"2026-12-28", "first":["week"], "used":{"scan":"6-20","export":"1"}, "again":true}
+```
+| Field | Meaning |
+|---|---|
+| `system_version` | Main version only, left out on Linux: rare values point at one person |
+| `day` | The day in UTC as the app believes it |
+| `first` | Any of `week` (from Monday), `month`, `ever` (on this installation) |
+| `used` | Features on the last earlier day of use, if it was the same version; otherwise left out. Steps: `1`, `2-5`, `6-20`, `21+` |
+| `again` | Only when an earlier try was sent and no answer came, so this may be a double |
+
+`POST /report`
+```json
+{"v":1, "id":"5f0c…32 hex digits", "app":"example", "version":"1.4.0", "build":"412", "system":"android",
+ "system_version":"16", "device":"SM-S908B", "arch":"arm64", "lib":"0.1.0", "source":"android-exit-info",
+ "kind":"fault", "day":"2026-12-27", "times":1, "modules":[{"id":"d29b04b8…","name":"libcore.so"}],
+ "errors":[{"type":"SIGSEGV","stack":[{"module":0,"at":130764},{"name":"a.b.c","line":12}]}], "note":"I pressed scan twice"}
+```
+| Field | Meaning |
+|---|---|
+| `id` | Random, new for each report. Recognises a resend, and lets a person ask for deletion |
+| `version` … `arch`, `day` | As they were when it happened, not when it is sent |
+| `source`, `lib` | Who recorded it. `at` is that source's number unchanged; the server knows what each source means |
+| `kind` | `panic`, `exception`, `fault`, `abort`, `hang` or `problem` (written by a person, then without `errors`) |
+| `times` | The same crash more than once before it was sent. The device keeps at most 3 different reports, for 30 days |
+| `modules`, `errors` | At most 64 and 4. `errors[0]` is what happened, the others its causes. `stack[0]` is where it stopped, at most 128 entries |
+| `note` | The person's sentence, at most 4,000 bytes. The only free text |
+
+**Answers.** 2xx: done. 409: wrong day, see below. 400 and 413: can never be accepted, delete it. 410 with `{"stop":"count"}` or
+`{"stop":"report"}`: don't send this kind for 30 days. Anything else: keep it and try at a later start, at least an hour on.
+A report of an unknown version gets 503, so a late symbol upload loses nothing.
+
+**Version rule.** A new optional field or a new listed value keeps `v`; any other change raises it. A stored report is sent as it
+was written, even by a newer app. The server ignores and never stores what it doesn't know, raises an alarm, understands every
+`v` ever released, and is updated before any app. Sample messages for every version live in the repository, and app and server
+are both tested against them.
+
+**Headers.** A fixed `User-Agent`, no cookies, no `Accept-Language`. The server hands out no TLS tickets, which could link two connections.
+
+## Counting
+
+The server accepts only its own current day. Otherwise it answers 409 with that day; the app works the flags out again and
+resends once. The app keeps the last day the *server* counted it, and compares weeks and months with that.
+
+| Case | What happens |
+|---|---|
+| Wrong clock, midnight | Put right by the 409. The app tries once per day of the device's clock, so one that is hours off can miss a day |
+| Offline days | Not sent later. The next message carries the right flags, so week and month stay right if the person is online once in each |
+| Time zones | One UTC day for everyone. Someone's evening can count for the next day |
+| Before a yes | Nothing is counted on the device either |
+| Reinstalled, or several devices | Each installation is new. We count installations, not people, and the dashboard says so |
+| Moved to a new phone | If a backup brings the app's settings along, it goes on as the same installation |
+| Answer lost | Sent again with `again`. The dashboard shows a range, with and without those |
+| Left open for days | Checked whenever the app comes to the front |
+| Two windows or processes | A file lock around read, send and write |
+
+Not possible: rolling 7 or 30 days, only calendar weeks and months.
+
+## The server
+
+One Rust program (AGPL-3.0) with SQLite, beside GlitchTip with PostgreSQL, behind Caddy. Only `/count` and `/report` are public.
+Dashboard, GlitchTip and symbol upload listen on the VPN alone.
+
+- **Sums only.** Each message raises a few counters and is forgotten. The tables grow with versions and systems, not with people:
+  145 MB for a month in which 8 apps, 4 versions, 5 systems and 80 feature steps occur in every combination (**m**), so far less in practice.
+- **Names before GlitchTip.** Our server looks up the names (`symbolic`, the library Sentry uses) and groups by app, kind and the
+  first five functions of our own code. Offsets change with every version, names rarely do. GlitchTip gets finished events: it
+  stores, shows and searches them and holds the notes, for 90 days.
+- **Dashboard.** A page of this program: users per day, week and month by app, version and system, new and returning, features,
+  and room for store installs, downloads and visits. Grafana takes 249 MB of memory (**m**) for the same charts.
+- **Addresses.** Caddy keeps no access log, and its error log has to be switched off for addresses. GlitchTip sees only our server and
+  stored no address (**m**). Limits per network live in memory, under a key that changes at each start.
+- **Nonsense.** Unknown apps, versions, systems and features are dropped. Nobody can prove that a message came from a real app, so a
+  day is marked when one network sent over a fifth of it, or when many messages are repeats or unknown.
+- **Backup.** Every night a copy of both databases and the symbols, encrypted and fetched by a machine of yours over the VPN.
+- **When something is down.** Our server: apps keep reports, and that day's count is lost. GlitchTip: reports wait in our database.
+  GitHub: the next round catches up.
+
+### GitHub
+
+A GitHub App with one right, issues, on chosen repositories. It has its own name and tokens that last an hour. Every few minutes the
+server compares its problems with the issues and corrects the difference, so a missed round does no harm.
+
+- **An issue holds** the function names and lines, kind, app versions, systems, counts and "1 report has a note". Never the device
+  model, a report's `id` or anything not found in our own symbol files. A sender can so choose among our words but not write any.
+- **At most 10 new issues a day per product,** since invented positions do point at real functions. The rest wait in the
+  dashboard. Counts are updated at most once an hour; GitHub allows
+  [500 changes an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
+- **Reopening.** Closing an issue notes the newest version at that time, and only a report from a newer one reopens it. GlitchTip's own
+  rule can't be used: it reopened a problem when an *older* version reported it (**m**). "Closed as not planned" stays closed.
+- **"Report a problem"** opens no issue, as there is nothing to publish without the person's words. It appears in GlitchTip and on the dashboard.
+
+## Stores and law
+
+This is a reading of the sources, not legal advice.
+
+- **Europe.** Sending stored information from a device needs consent (ePrivacy, Article 5(3)), and the data protection board
+  [counts software that calls a server](https://www.edpb.europa.eu/system/files/2024-10/edpb_guidelines_202302_technical_scope_art_53_eprivacydirective_v2_en_0.pdf)
+  (paragraph 33). France [exempts some audience measurement](https://www.cnil.fr/fr/cookies-solutions-pour-les-outils-de-mesure-daudience),
+  and the Council wants [an exemption for all](https://data.consilium.europa.eu/doc/document/ST-14756-2026-INIT/en/pdf), but that isn't
+  law. Asking first is right everywhere: two equal answers, counting and reports asked separately, a no as easy to change as a yes.
+- **Privacy policy.** Needed by both stores. It names who is responsible, the hosting company, 90 days for reports, and that addresses
+  arrive with every connection but aren't stored. The host needs a data processing agreement.
+- **Apple.** [Product improvement data with a clear opt-in](https://developer.apple.com/app-store/app-privacy-details/) may be left
+  off the label. We suggest declaring it anyway: *Product Interaction*, *Crash Data* and *Customer Support* (the note), not linked to the user, not used for tracking.
+- **Google.** The [data safety form](https://support.google.com/googleplay/android-developer/answer/10787469) has no such exception: *App
+  interactions*, *Crash logs* and *Other user-generated content*, collected, optional, encrypted in transit, not shared.
+  Deleting within 90 days counts as a way to have data deleted.
+
+## The questions
+
+**Counting** appears once, on the resting main screen after the first finished task, at the latest at the second start. At the very first
+start nobody knows the app yet. It is a card that blocks nothing; closing it is a no. People who leave before it are never counted.
+
+> **May we count that you use this app?**
+> Once a day the app would tell us that it was used, its version, your system, and roughly how often each feature was used.
+> No name, no ID, nothing about your files. We only keep totals. You can change this in Settings.
+> *See exactly what is sent*
+> [ Don't count ]  [ Count ]
+
+**After a crash,** at the next start:
+
+> **The app stopped unexpectedly last time**
+> This report says where in our code it happened. It contains nothing about your files or what you entered.
+> *(the whole report)*
+> Add a sentence, if you like. Only we read it, so please leave out anything private.
+> ☐ Always send reports from now on
+> [ Don't send ]  [ Send ]
+
+Settings offer *Ask*, *Always* and *Never*. After sending, the report's number is shown for anyone who wants it deleted later. "Report a
+problem" uses the same sheet and adds: "We can't reply, because we don't know who you are."
+
+## What it costs
+
+| Daily users | Messages a second, average | Traffic a month | Reports in 90 days | Server a month |
+|---|---|---|---|---|
+| 1,000 | 0.01 | 0.2 GB | 0.5 MB | €5.99 |
+| 100,000 | 1.2 | 22 GB | 45 MB | €5.99 |
+| 1,000,000 | 12 | 215 GB of 20 TB | 450 MB | €5.99 |
+
+The reports are an estimate: one user in 200 has a crash each day and half of them send it, at 2 KB each (**m**). On two processors the counter took 58,700
+messages a second and Caddy 10,500 connections, some perhaps resumed (**m**, small lab computers). Memory is about 0.5 GB of 4: GlitchTip 183 MB,
+PostgreSQL 200, Caddy 25, ours 4 and up to 81 while reading symbols (**m**). The price is
+[Hetzner's CX23](https://www.hetzner.com/cloud/cost-optimized/) with IPv4, without VAT. It is often sold out; the next one with 4 GB costs €19.99.
+
+## Compared and rejected
+
+| Instead | Why not |
+|---|---|
+| Sentry's libraries in the app | 520 KB instead of 18, a server name, messages and IDs to switch off, and their format in our apps for years |
+| Minidumps | Contain memory, and with it what people typed. 116 KB more on Android |
+| Our own crash handler everywhere | Unneeded where the system records crashes itself, and one more thing that can fail in a broken program |
+| Letting GlitchTip find the names | It can, but groups by what the app sends, and a sender's own words could reach a public issue |
+| Umami and similar | Recognise visitors from address and browser, which is what we promise not to do. Umami takes 105 MB plus its database (**m**) |
+| The app sends its last counted day | Simpler, but puts a date from the person's past on the wire |
+| A random number per count, against doubles | Exact, but looks like the ID we promise not to have, and nobody outside could check that we forget it |
+| One random feature per day instead of all | Harder to recognise anyone by, but at 1,000 users and 8 features only 125 answers each. Adding up at once and coarse steps have to do |
+| A personal GitHub token | Would write issues in a person's name, with that person's rights |
+| Proof of a genuine app from Apple or Google | Sends data to them, and doesn't exist on Linux or for downloads outside the stores |
+
+## Order of work
+
+1. Sample messages, and the server's counting with the dashboard.
+2. The crate, with counting and crashes on Linux and Android, in **the first app: one that already runs on all five systems and has little logic of its own**.
+3. The same app on Apple's systems and Windows. Each step ends with a real crash on a real device that arrives readable.
+4. Names, GlitchTip and GitHub, tried on a private repository.
+5. The other apps, then the game, which needs its own way in for scripts and engine.
+6. Hangs on Windows and Linux, if the battery cost allows.
+
+Still to prove along the way: WinUI's exception handler, Kotlin's with R8 names, Godot's logger and what it costs, hangs on iOS 27, and native faults inside a Flatpak.
+
+## The name
+
+On 28 December 2026 `say-so` was free on crates.io, NuGet, npm and PyPI. Maven Central, the Swift Package Index and GitHub's repository
+search showed nothing by that name in this field. The GitHub account `Say-so` is taken by someone else and empty, so the repository would live
+under an existing account. `sayso`, without the hyphen, is taken on npm and PyPI and is the name of a few dictation apps. No trademark search was done.
