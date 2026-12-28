@@ -1,0 +1,101 @@
+package sayso
+
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
+import android.os.Build
+import android.os.Build.VERSION.SDK_INT
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Call it in Application.onCreate. The version is that of the installed package. */
+fun startSaySo(context: Context, server: String, name: String): SaySo {
+    val installed = context.packageManager.getPackageInfo(context.packageName, 0)
+    val build = if (SDK_INT >= Build.VERSION_CODES.P) installed.longVersionCode else @Suppress("DEPRECATION") installed.versionCode.toLong()
+    val app = App(server, name, installed.versionName ?: "", build.toString())
+    val saySo = SaySo.start(app, context.filesDir.resolve("say-so").path, AndroidPlatform(context))
+    if (SDK_INT >= Build.VERSION_CODES.R) {
+        // Android keeps it with its record of how the app ended, where it would otherwise not say which version that was
+        context.getSystemService(ActivityManager::class.java).setProcessStateSummary(saySo.origin())
+    }
+    noteExceptions(saySo)
+    return saySo
+}
+
+/** Android's own record of an exception says neither where it was nor what caused it. */
+private fun noteExceptions(saySo: SaySo) {
+    val others = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        try {
+            // Four causes and 128 places are what a report holds. An error can be its own cause
+            saySo.threw("kotlin", generateSequence(error) { it.cause }.take(4).map { cause ->
+                Thrown(cause.javaClass.name, cause.stackTrace.take(128).map { place ->
+                    Function("${place.className}.${place.methodName}", place.lineNumber.takeIf { it > 0 }?.toUInt())
+                })
+            }.toList())
+        } finally {
+            others?.uncaughtException(thread, error)
+        }
+    }
+}
+
+private class AndroidPlatform(private val context: Context) : Platform {
+    override fun device() = Device(
+        system = "android",
+        version = Build.VERSION.RELEASE,
+        mainVersion = Build.VERSION.RELEASE.substringBefore('.').toUByteOrNull(),
+        model = Build.MODEL,
+        // Before Android 12 its record of a native crash doesn't say where it was
+        notesNativeCrashes = SDK_INT >= Build.VERSION_CODES.S,
+    )
+
+    override fun post(url: String, body: ByteArray): Posted {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 15_000
+            connection.instanceFollowRedirects = false
+            connection.doOutput = true
+            // Otherwise Android may send it a second time without telling
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.setRequestProperty("Content-Type", "application/json")
+            // Its own one names the phone's model and build
+            connection.setRequestProperty("User-Agent", "say-so")
+            connection.setRequestProperty("Connection", "close")
+            try {
+                connection.connect()
+            } catch (_: IOException) {
+                return Posted.NotSent
+            } catch (_: SecurityException) {
+                return Posted.NotSent // Some systems let people take away an app's network permission
+            }
+            return try {
+                connection.outputStream.use { it.write(body) }
+                val status = connection.responseCode
+                val answer = if (status < 400) connection.inputStream else connection.errorStream
+                Posted.Answered(status.toUShort(), answer?.use { it.readBytes() } ?: ByteArray(0))
+            } catch (_: IOException) {
+                Posted.NoAnswer
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    override fun crashes(after: Long): List<SystemCrash> {
+        if (SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        val manager = context.getSystemService(ActivityManager::class.java)
+        return manager.getHistoricalProcessExitReasons(null, 0, 0).mapNotNull { exit ->
+            val hang = exit.reason == ApplicationExitInfo.REASON_ANR
+            if (exit.timestamp <= after || !hang && exit.reason != ApplicationExitInfo.REASON_CRASH_NATIVE) return@mapNotNull null
+            val record = try {
+                exit.traceInputStream?.use { it.readBytes() }
+            } catch (_: IOException) {
+                null // Android has thrown it away in the meantime
+            }
+            record?.let { SystemCrash(exit.timestamp, exit.processStateSummary ?: ByteArray(0), hang, it) }
+        }
+    }
+}

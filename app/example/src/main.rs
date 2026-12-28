@@ -1,0 +1,73 @@
+//! An app in a terminal. Run it with SAY_SO_SERVER set to the address of a server that knows "example" 1.4.0.
+use say_so::{App, Linux, Reporting, SaySo};
+use std::error::Error;
+use std::io::{self, Write};
+use std::sync::Arc;
+
+const HELP: &str = "scan, export                      use a feature
+count yes|no, example             may it count you, and what would it send
+reports ask|always|never          what happens after a crash
+problem TEXT                      describe a problem and send it
+panic, fault, nowhere, overflow, abort: crash
+quit";
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let folder = std::env::var("SAY_SO_FOLDER").unwrap_or("/tmp/say-so-example".into());
+    let app = App {
+        server: std::env::var("SAY_SO_SERVER")?,
+        name: "example".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        build: "1".into(),
+    };
+    let say_so = SaySo::start(app, folder, Arc::new(Linux::new()));
+
+    if say_so.should_ask_first() {
+        println!("(asked before anything else, as the last starts failed)");
+    }
+    if let Some(report) = say_so.crash_to_ask_about() {
+        println!("The app stopped unexpectedly last time. This report says where:\n{}", report.text);
+        let answer = ask("Send it? yes, no, or yes and a sentence")?;
+        match answer.strip_prefix("yes") {
+            Some(note) => say_so.clone().send_report(&report.id, Some(note.into())),
+            None => say_so.discard_report(&report.id),
+        }
+    }
+    say_so.clone().came_to_front();
+
+    println!("{HELP}");
+    loop {
+        if say_so.should_ask_to_count() {
+            println!("May we count that you use this app? Answer with: count yes, or: count no");
+        }
+        let line = ask("")?;
+        match line.split_once(' ').unwrap_or((&line, "")) {
+            ("scan" | "export", _) => {
+                say_so.used(&line);
+                say_so.finished_a_task();
+            }
+            ("count", answer) => say_so.clone().set_counts(answer == "yes"),
+            ("example", _) => println!("{}", say_so.example_count()),
+            ("reports", "ask") => say_so.set_reporting(Reporting::Ask),
+            ("reports", "always") => say_so.set_reporting(Reporting::Always),
+            ("reports", "never") => say_so.set_reporting(Reporting::Never),
+            ("problem", text) => {
+                if let Some(report) = say_so.describe_problem(text) {
+                    println!("{}", report.text);
+                    say_so.clone().send_report(&report.id, None);
+                }
+            }
+            ("quit", _) => return Ok(()),
+            (how, _) => example_library::crash(how),
+        }
+    }
+}
+
+fn ask(question: &str) -> io::Result<String> {
+    print!("{question}> ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    match io::stdin().read_line(&mut line)? {
+        0 => Ok("quit".into()),
+        _ => Ok(line.trim().to_owned()),
+    }
+}

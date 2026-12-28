@@ -1,0 +1,13 @@
+[package]
+name = "example"
+description = "Tries everything out in a terminal, and makes the Kotlin side for the Android example"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+publish = false
+default-run = "example"
+
+[dependencies]
+example-library = { path = "library" }
+say-so = { path = ".." }
+uniffi = { version = "0.32", features = ["cli"] }

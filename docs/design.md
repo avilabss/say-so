@@ -6,7 +6,7 @@ called an estimate.
 
 **In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
 sends short JSON messages of our own to one small server. That server adds up the counts, turns code positions into names,
-passes reports to GlitchTip and keeps the GitHub issues current. It adds about 18 KB to an app's download and runs on one
+passes reports to GlitchTip and keeps the GitHub issues current. It adds about 94 KB to an app's download and runs on one
 server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
 
 ## In the app
@@ -17,12 +17,13 @@ system is one file that reads the system's crash record and posts the message wi
 
 | Added to an app's core (**m**) | Android arm64, compressed | Windows x64, compressed |
 |---|---|---|
-| **Our crate, system's HTTP client** | **18 KB** | **16 KB** |
+| **Our crate, system's HTTP client** | **94 KB**, with its bindings for Kotlin or Swift | not yet |
+| The part of it that catches panics, alone | 18 KB | 16 KB |
 | Our crate, HTTP client in Rust (`ureq`) | 154 KB | 156 KB |
 | Sentry's Rust crate | 520 KB | 458 KB |
 
-Starting it takes 0.1 to 1 ms and about 0.5 MB of memory (**m**, Linux and Mac). Reading Android's records takes 7 to 13 ms
-(**m**) and belongs on a background thread. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
+Starting it takes 4 ms on a Galaxy S22 and 18 on a Galaxy M30s from 2019, of 160 and 310 ms for the example app (**m**). Reading
+Android's records took up to 13 ms (**m**) and belongs on a background thread. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
 WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
 library of 168 KB (**m**).
 
@@ -32,13 +33,13 @@ library of 168 KB (**m**).
 |---|---|---|---|
 | Android 12 and newer, native and Rust | `ApplicationExitInfo`, the system's record | Module build ID and `rel_pc` | Galaxy S22, Android 16 |
 | Android 8 to 11, Rust | Panic hook. Other native faults there are missed | Module and offset from its start | Galaxy M30s, Android 11 |
-| Android, Kotlin | Uncaught-exception handler: the system's record has no stack for these | Class, method, line | The gap, not yet the handler |
+| Android, Kotlin | Uncaught-exception handler: the system's record has no stack for these | Class, method, line, as R8 named them | Both phones |
 | Android 11 and newer, hangs | `ApplicationExitInfo` (ANR), main thread | Class, method, line | Both phones |
 | iPhone, iPad, Mac: Swift and Rust | MetricKit, at the next start | Binary UUID and offset from its start; the outermost entry is where it stopped | iOS 16 and 27, macOS 27: there within 0.1 s on iPhone and iPad |
 | Windows, C# (Native AOT) | `AppDomain.UnhandledException` | Address minus image base | Yes, in a console program. WinUI's own handler not yet |
 | Windows, native faults | Exception filter in Rust | Module and offset | The filter runs with a full stack, tried from C# |
 | Windows, forced aborts | The system's event log | Module and one offset, no stack | Yes |
-| Linux, Rust and native | Panic hook and signal handler | Build ID and offset | Yes |
+| Linux, Rust and native | Panic hook and signal handler | Build ID and offset | Yes, also with a full stack and after a call to nowhere |
 | GDScript | Godot's `Logger` with [`always_track_call_stacks`](https://docs.godotengine.org/en/4.8/classes/class_logger.html) | Script function and line | From the documentation |
 
 - **The system's record holds too much.** Android's was 280 KB, with the panic text, file paths and 140 open files (**m**). The
@@ -199,7 +200,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 
 | Instead | Why not |
 |---|---|
-| Sentry's libraries in the app | 520 KB instead of 18, a server name, messages and IDs to switch off, and their format in our apps for years |
+| Sentry's libraries in the app | 520 KB instead of 94, a server name, messages and IDs to switch off, and their format in our apps for years |
 | Minidumps | Contain memory, and with it what people typed. 116 KB more on Android |
 | Our own crash handler everywhere | Unneeded where the system records crashes itself, and one more thing that can fail in a broken program |
 | Letting GlitchTip find the names | It can, but groups by what the app sends, and a sender's own words could reach a public issue |
@@ -219,7 +220,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 5. The other apps, then the game, which needs its own way in for scripts and engine.
 6. Hangs on Windows and Linux, if the battery cost allows.
 
-Still to prove along the way: WinUI's exception handler, Kotlin's with R8 names, Godot's logger and what it costs, hangs on iOS 27, and native faults inside a Flatpak.
+Still to prove along the way: WinUI's exception handler, Godot's logger and what it costs, hangs on iOS 27, and native faults inside a Flatpak.
 
 ## The name
 

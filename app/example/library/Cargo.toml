@@ -1,0 +1,15 @@
+[package]
+name = "example-library"
+description = "Stands for an app's own core: does something, and can crash in every way"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "example_library"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+say-so = { path = "../..", features = ["uniffi"] }
+uniffi = "0.32"

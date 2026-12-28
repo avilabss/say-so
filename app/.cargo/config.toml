@@ -1,0 +1,3 @@
+# Without an ID in the library, nobody can tell which build a crash is from
+[target.'cfg(target_os = "android")']
+rustflags = ["-C", "link-arg=-Wl,--build-id=sha1"]

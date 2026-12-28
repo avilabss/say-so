@@ -1,0 +1,39 @@
+[workspace]
+members = [".", "example", "example/library"]
+resolver = "3"
+
+[package]
+name = "say-so"
+description = "Lets an app report crashes and count its use, only after a yes and without tracking anyone"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+# For apps whose screens are written in Kotlin or Swift
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", default-features = false }
+uniffi = { version = "0.32", optional = true }
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+backtrace = { version = "0.3", default-features = false }
+libc = "0.2"
+
+# Every other system has an HTTP client of its own
+[target.'cfg(target_os = "linux")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+# Places in the code, to look up what a report names. The build takes them out of what is shipped
+debug = "line-tables-only"

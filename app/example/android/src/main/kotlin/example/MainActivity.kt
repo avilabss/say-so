@@ -1,0 +1,147 @@
+package example
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Application
+import android.os.Bundle
+import android.os.SystemClock
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import kotlin.concurrent.thread
+import sayso.Report
+import sayso.Reporting
+import sayso.SaySo
+import sayso.startSaySo
+import uniffi.example_library.crash
+
+class ExampleApp : Application() {
+    lateinit var saySo: SaySo
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        saySo = startSaySo(this, server = BuildConfig.SERVER, name = "example")
+    }
+}
+
+/** Shows when to ask what. The looks are Android's own from long ago, to need no library. */
+class MainActivity : Activity() {
+    private val saySo get() = (application as ExampleApp).saySo
+    private lateinit var page: LinearLayout
+    private lateinit var countQuestion: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        page = column()
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            addView(page)
+        })
+        countQuestion = page.section("May we count that you use this app?") {
+            text("Once a day the app would tell us that it was used, its version, your system, and roughly how often each feature was used. No name, no ID, nothing about your files. We only keep totals. You can change this in Settings.")
+            button("Don't count") { answerCount(false) }
+            button("Count") { answerCount(true) }
+        }
+        page.section("The app") {
+            for (feature in listOf("scan", "export")) button("Use $feature") {
+                saySo.used(feature)
+                saySo.finishedATask()
+                showCountQuestion()
+            }
+        }
+        page.section("Settings") {
+            button("What is counted") { tell("Sent once a day", saySo.exampleCount()) }
+            button("Counting on or off") { saySo.setCounts(saySo.counts() != true); tell("Counting", "${saySo.counts()}") }
+            for (choice in Reporting.entries) button("Reports: $choice") { saySo.setReporting(choice) }
+            button("Report a problem") { askForProblem() }
+        }
+        page.section("Crash") {
+            for (how in listOf("panic", "fault", "abort", "overflow")) button(how) { crash(how) }
+            button("exception") { opens("/a/private/name.pdf") }
+            button("hang") { SystemClock.sleep(60_000) }
+        }
+        showCountQuestion()
+        thread {
+            val report = saySo.crashToAskAbout() ?: return@thread
+            runOnUiThread { showReport("The app stopped unexpectedly last time", report) }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        saySo.cameToFront()
+    }
+
+    private fun opens(name: String): Nothing = try {
+        error("cannot open $name")
+    } catch (cause: IllegalStateException) {
+        throw UnsupportedOperationException("while opening $name", cause)
+    }
+
+    private fun showCountQuestion() {
+        countQuestion.visibility = if (saySo.shouldAskToCount()) LinearLayout.VISIBLE else LinearLayout.GONE
+    }
+
+    private fun answerCount(yes: Boolean) {
+        saySo.setCounts(yes)
+        showCountQuestion()
+    }
+
+    private fun showReport(title: String, report: Report) {
+        val note = EditText(this).apply { hint = "Add a sentence, if you like" }
+        val always = CheckBox(this).apply { text = "Always send reports from now on" }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(ScrollView(this).apply {
+                addView(column().apply {
+                    addView(note)
+                    addView(always)
+                    text(report.text)
+                })
+            })
+            .setNegativeButton("Don't send") { _, _ -> saySo.discardReport(report.id) }
+            .setPositiveButton("Send") { _, _ ->
+                if (always.isChecked) saySo.setReporting(Reporting.ALWAYS)
+                saySo.sendReport(report.id, note.text.toString().ifBlank { null })
+                tell("Sent", "To have it deleted, tell us its number:\n${report.id}")
+            }
+            .show()
+    }
+
+    private fun askForProblem() {
+        val note = EditText(this).apply { hint = "What went wrong?" }
+        AlertDialog.Builder(this)
+            .setTitle("Report a problem")
+            .setMessage("We can't reply, because we don't know who you are.")
+            .setView(note)
+            .setPositiveButton("Send") { _, _ -> saySo.describeProblem(note.text.toString())?.let { saySo.sendReport(it.id, null) } }
+            .show()
+    }
+
+    private fun tell(title: String, text: String) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show()
+    }
+
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(40, 20, 40, 20)
+    }
+
+    private fun LinearLayout.section(title: String, fill: LinearLayout.() -> Unit) = column().also {
+        it.text(title)
+        it.fill()
+        addView(it)
+    }
+
+    private fun LinearLayout.text(text: String) = addView(TextView(context).also { it.text = text })
+
+    private fun LinearLayout.button(name: String, onClick: () -> Unit) = addView(Button(context).also {
+        it.text = name
+        it.isAllCaps = false
+        it.setOnClickListener { onClick() }
+    })
+}
