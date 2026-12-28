@@ -1,0 +1,76 @@
+# One server for everything: Say So, and GlitchTip for the reports. README.md next to this says how to start it.
+name: say-so
+
+# Together 1.7 GB, so that nothing here can starve what else runs on a server with 4 GB, nor the other way round.
+# Measured: Caddy 25 MB, Say So up to 85, GlitchTip 185, PostgreSQL 200
+x-common: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  # The only part the internet reaches
+  caddy:
+    <<: *common
+    image: caddy:2
+    mem_limit: 128m
+    memswap_limit: 128m
+    ports: ["80:80", "443:443", "443:443/udp"]
+    command: ["caddy", "run", "--config", "/etc/caddy/caddy.json"]
+    volumes:
+      - ./caddy.json:/etc/caddy/caddy.json:ro
+      - certificates:/data
+    networks: [public]
+
+  say-so:
+    <<: *common
+    image: say-so-server
+    build: ../server
+    mem_limit: 256m
+    memswap_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    ports: ["${PRIVATE_ADDRESS:?the address of this server in your VPN}:8081:8081"]
+    volumes: ["counts:/data"]
+    networks: [public, private]
+
+  glitchtip:
+    <<: *common
+    image: glitchtip/glitchtip:7
+    command: ./bin/run-all-in-one.sh
+    mem_limit: 768m
+    memswap_limit: 768m
+    depends_on: { postgres: { condition: service_healthy } }
+    ports: ["${PRIVATE_ADDRESS}:8000:8000"]
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?a long random text}@postgres:5432/postgres
+      SECRET_KEY: ${SECRET_KEY:?another long random text}
+      GLITCHTIP_URL: http://${PRIVATE_ADDRESS}:8000
+      VALKEY_URL: "" # PostgreSQL does its work as well, at this size
+      GLITCHTIP_RETENTION_DAYS: 90
+      ENABLE_USER_REGISTRATION: "false"
+      ENABLE_ORGANIZATION_CREATION: "false"
+      EMAIL_URL: consolemail://
+    networks: [private]
+
+  postgres:
+    <<: *common
+    image: postgres:18-alpine
+    # GlitchTip asks for that many locks. The buffers are half of PostgreSQL's usual, for a small server
+    command: -c max_locks_per_transaction=512 -c shared_buffers=64MB
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment: { POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
+    volumes: ["reports:/var/lib/postgresql"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 5s, retries: 30 }
+    networks: [private]
+
+networks:
+  public:
+  private:
+
+volumes:
+  certificates:
+  counts:
+  reports:

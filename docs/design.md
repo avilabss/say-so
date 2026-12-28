@@ -62,46 +62,26 @@ for other systems the engine has to be built with them.
 JSON, because the person is shown exactly what is sent. A new connection costs 6.7 KB (**m**) and a message about 200 bytes, so a
 denser format would save nothing.
 
-`POST /count`
+[`messages.md`](messages.md) has every field and rule, and `messages/` the samples that app and server are both tested against. The two most
+usual ones:
+
 ```json
 {"v":1, "app":"example", "version":"1.4.0", "system":"android", "system_version":"16",
- "day":"2026-12-28", "first":["week"], "used":{"scan":"6-20","export":"1"}, "again":true}
+ "day":"2026-12-28", "first":["week"], "used":{"scan":"6-20","export":"1"}}
 ```
-| Field | Meaning |
-|---|---|
-| `system_version` | Main version only, left out on Linux: rare values point at one person |
-| `day` | The day in UTC as the app believes it |
-| `first` | Any of `week` (from Monday), `month`, `ever` (on this installation) |
-| `used` | Features on the last earlier day of use, if it was the same version; otherwise left out. Steps: `1`, `2-5`, `6-20`, `21+` |
-| `again` | Only when an earlier try was sent and no answer came, so this may be a double |
-
-`POST /report`
 ```json
 {"v":1, "id":"5f0c…32 hex digits", "app":"example", "version":"1.4.0", "build":"412", "system":"android",
- "system_version":"16", "device":"SM-S908B", "arch":"arm64", "lib":"0.1.0", "source":"android-exit-info",
+ "system_version":"16", "device":"SM-S908B", "arch":"aarch64", "lib":"0.1.0", "source":"android-exit-info",
  "kind":"fault", "day":"2026-12-27", "times":1, "modules":[{"id":"d29b04b8…","name":"libcore.so"}],
  "errors":[{"type":"SIGSEGV","stack":[{"module":0,"at":130764},{"name":"a.b.c","line":12}]}], "note":"I pressed scan twice"}
 ```
-| Field | Meaning |
-|---|---|
-| `id` | Random, new for each report. Recognises a resend, and lets a person ask for deletion |
-| `version` … `arch`, `day` | As they were when it happened, not when it is sent |
-| `source`, `lib` | Who recorded it. `at` is that source's number unchanged; the server knows what each source means |
-| `kind` | `panic`, `exception`, `fault`, `abort`, `hang` or `problem` (written by a person, then without `errors`) |
-| `times` | The same crash more than once before it was sent. The device keeps at most 3 different reports, for 30 days |
-| `modules`, `errors` | At most 64 and 4. `errors[0]` is what happened, the others its causes. `stack[0]` is where it stopped, at most 128 entries |
-| `note` | The person's sentence, at most 4,000 bytes. The only free text |
 
-**Answers.** 2xx: done. 409: wrong day, see below. 400 and 413: can never be accepted, delete it. 410 with `{"stop":"count"}` or
-`{"stop":"report"}`: don't send this kind for 30 days. Anything else: keep it and try at a later start, at least an hour on.
-A report of an unknown version gets 503, so a late symbol upload loses nothing.
-
-**Version rule.** A new optional field or a new listed value keeps `v`; any other change raises it. A stored report is sent as it
-was written, even by a newer app. The server ignores and never stores what it doesn't know, raises an alarm, understands every
-`v` ever released, and is updated before any app. Sample messages for every version live in the repository, and app and server
-are both tested against them.
-
-**Headers.** A fixed `User-Agent`, no cookies, no `Accept-Language`. The server hands out no TLS tickets, which could link two connections.
+- **`id`** recognises a resend, and lets a person ask for deletion. It is new for each report, so two reports never show that they
+  belong together.
+- **`source`** says who recorded the crash, and `at` is that source's number unchanged. The server knows what each source means, so a
+  mistake in reading it is put right there and not in installed apps.
+- **The device keeps** at most 3 different reports, for 30 days. The same crash again only raises `times`.
+- **410** stops an app from sending for 30 days, should a version ever send too much.
 
 ## Counting
 
@@ -136,8 +116,10 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
   and room for store installs, downloads and visits. Grafana takes 249 MB of memory (**m**) for the same charts.
 - **Addresses.** Caddy keeps no access log, and its error log has to be switched off for addresses. GlitchTip sees only our server and
   stored no address (**m**). Limits per network live in memory, under a key that changes at each start.
-- **Nonsense.** Unknown apps, versions, systems and features are dropped. Nobody can prove that a message came from a real app, so a
+- **Nonsense.** Names of unknown apps, versions, systems and features are never stored. Nobody can prove that a message came from a real app, so a
   day is marked when one network sent over a fifth of it, or when many messages are repeats or unknown.
+- **Known names only.** Each release is announced before it is out, with its version and features. What nobody announced is counted under
+  "other", and its reports wait in the app.
 - **Backup.** Every night a copy of both databases and the symbols, encrypted and fetched by a machine of yours over the VPN.
 - **When something is down.** Our server: apps keep reports, and that day's count is lost. GlitchTip: reports wait in our database.
   GitHub: the next round catches up.
@@ -154,7 +136,8 @@ server compares its problems with the issues and corrects the difference, so a m
   [500 changes an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 - **Reopening.** Closing an issue notes the newest version at that time, and only a report from a newer one reopens it. GlitchTip's own
   rule can't be used: it reopened a problem when an *older* version reported it (**m**). "Closed as not planned" stays closed.
-- **"Report a problem"** opens no issue, as there is nothing to publish without the person's words. It appears in GlitchTip and on the dashboard.
+- **"Report a problem"**: still open. Such a report is nothing without the person's words, and those must not become public. Either it stays
+  in GlitchTip and on the dashboard, or it opens an issue in a private repository.
 
 ## Stores and law
 
@@ -204,10 +187,13 @@ problem" uses the same sheet and adds: "We can't reply, because we don't know wh
 | 100,000 | 1.2 | 22 GB | 45 MB | €5.99 |
 | 1,000,000 | 12 | 215 GB of 20 TB | 450 MB | €5.99 |
 
-The reports are an estimate: one user in 200 has a crash each day and half of them send it, at 2 KB each (**m**). On two processors the counter took 58,700
-messages a second and Caddy 10,500 connections, some perhaps resumed (**m**, small lab computers). Memory is about 0.5 GB of 4: GlitchTip 183 MB,
-PostgreSQL 200, Caddy 25, ours 4 and up to 81 while reading symbols (**m**). The price is
-[Hetzner's CX23](https://www.hetzner.com/cloud/cost-optimized/) with IPv4, without VAT. It is often sold out; the next one with 4 GB costs €19.99.
+The reports are an estimate: one user in 200 has a crash each day and half of them send it, at 2 KB each (**m**). On two processors the server took 31,000
+counts a second and Caddy 10,500 connections, some perhaps resumed (**m**, small lab computers). Memory is about 0.5 GB of 4: GlitchTip 183 MB,
+PostgreSQL 200, Caddy 25, ours 1, 26 under that load and up to 81 while reading symbols (**m**). The price is
+[Hetzner's CX23](https://www.hetzner.com/cloud/cost-optimized/) with IPv4, without VAT. It is often sold out, as is its
+Arm sibling CAX11 for €6.49 (both were on 28 December 2026), so everything is built and checked for amd64 and arm64.
+
+The server can be shared. Every container has a limit of its own, 1.7 GB together, so nothing here can take the memory of what runs beside it.
 
 ## Compared and rejected
 

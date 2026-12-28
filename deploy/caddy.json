@@ -1,0 +1,35 @@
+{
+  "admin": { "disabled": true },
+  "logging": { "logs": { "default": { "exclude": ["http.log.error"] } } },
+  "apps": {
+    "tls": { "session_tickets": { "disabled": true } },
+    "http": {
+      "servers": {
+        "apps": {
+          "listen": [":443"],
+          "read_header_timeout": "10s",
+          "read_timeout": "30s",
+          "routes": [
+            {
+              "match": [{ "host": ["reports.example.org"] }],
+              "terminal": true,
+              "handle": [
+                {
+                  "handler": "subroute",
+                  "routes": [
+                    {
+                      "match": [{ "method": ["POST"], "path": ["/count", "/report"] }],
+                      "terminal": true,
+                      "handle": [{ "handler": "reverse_proxy", "upstreams": [{ "dial": "say-so:8080" }] }]
+                    },
+                    { "handle": [{ "handler": "static_response", "status_code": 404 }] }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

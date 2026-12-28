@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "id": "5f0c1e3a9b7d4c2f8a6e0d1b3c5f7a9e",
+  "app": "example",
+  "version": "1.4.0",
+  "build": "412",
+  "system": "macos",
+  "system_version": "27.3.1",
+  "device": "Mac17,2",
+  "arch": "aarch64",
+  "lib": "0.1.0",
+  "source": "metrickit",
+  "kind": "fault",
+  "day": "2026-12-27",
+  "times": 1,
+  "modules": [
+    {
+      "id": "314638361979359c81741e0dbe374c6d",
+      "name": "Example"
+    }
+  ],
+  "errors": [
+    {
+      "type": "SIGTRAP",
+      "stack": [
+        {
+          "module": 0,
+          "at": 13004
+        }
+      ]
+    }
+  ]
+}

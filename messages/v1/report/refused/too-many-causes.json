@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "id": "5f0c1e3a9b7d4c2f8a6e0d1b3c5f7a9e",
+  "app": "example",
+  "version": "1.4.0",
+  "build": "412",
+  "system": "android",
+  "system_version": "16",
+  "device": "SM-S908B",
+  "arch": "aarch64",
+  "lib": "0.1.0",
+  "source": "android-exit-info",
+  "kind": "fault",
+  "day": "2026-12-27",
+  "times": 1,
+  "modules": [
+    {
+      "id": "d29b04b82abe3db91fa271140b17e971bd4da163",
+      "name": "libcore.so"
+    },
+    {
+      "id": "9d2fa628a1f38431dc07689a83cd4e80",
+      "name": "libart.so"
+    }
+  ],
+  "errors": [
+    {
+      "type": "SIGSEGV",
+      "stack": []
+    },
+    {
+      "type": "SIGSEGV",
+      "stack": []
+    },
+    {
+      "type": "SIGSEGV",
+      "stack": []
+    },
+    {
+      "type": "SIGSEGV",
+      "stack": []
+    },
+    {
+      "type": "SIGSEGV",
+      "stack": []
+    }
+  ]
+}

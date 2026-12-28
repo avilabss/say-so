@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "app": "example",
+  "version": "1.4.0-rc.1+7",
+  "system": "linux",
+  "day": "2026-12-28",
+  "first": [
+    "week"
+  ],
+  "used": {
+    "scan": "6-20",
+    "export": "1"
+  }
+}
