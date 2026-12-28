@@ -6,7 +6,7 @@ called an estimate.
 
 **In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
 sends short JSON messages of our own to one small server. That server adds up the counts, turns code positions into names,
-passes reports to GlitchTip and keeps the GitHub issues current. It adds about 94 KB to an app's download and runs on one
+passes reports to GlitchTip and keeps the GitHub issues current. It adds about 74 KB to an app's download and runs on one
 server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
 
 ## In the app
@@ -17,13 +17,19 @@ system is one file that reads the system's crash record and posts the message wi
 
 | Added to an app's core (**m**) | Android arm64, compressed | Windows x64, compressed |
 |---|---|---|
-| **Our crate, system's HTTP client** | **94 KB**, with its bindings for Kotlin or Swift | not yet |
+| **Our crate, system's HTTP client** | **74 KB**, 18 of them its bindings for Kotlin | not yet |
 | The part of it that catches panics, alone | 18 KB | 16 KB |
 | Our crate, HTTP client in Rust (`ureq`) | 154 KB | 156 KB |
 | Sentry's Rust crate | 520 KB | 458 KB |
 
-Starting it takes 4 ms on a Galaxy S22 and 18 on a Galaxy M30s from 2019, of 160 and 310 ms for the example app (**m**). Reading
-Android's records took up to 13 ms (**m**) and belongs on a background thread. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
+The 74 KB are many small parts (**m**): the bindings 18, reading and writing JSON about 11, the rest is the rules themselves, what
+they need of Rust's standard library, and the tables for walking the stack. Dates and random numbers are under 1 KB. It was 100
+before saving the state was made once instead of for every setting, reports were kept as finished text, and two sorts, a map and a
+second printer for JSON were gone. Left out as not worth it: stronger optimisation (3 KB) and a JSON reader of our own.
+
+It starts on a thread of its own next to the app. The first picture of the example app comes after 271 ms with and without it on a
+Galaxy M30s from 2019; on the main thread it would be 22 ms later (**m**, median of 14 starts each), 11 of them for JNA registering
+the bindings. Reading Android's records took up to 13 ms (**m**) and comes after the first picture. In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through
 WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
 library of 168 KB (**m**).
 
@@ -200,7 +206,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 
 | Instead | Why not |
 |---|---|
-| Sentry's libraries in the app | 520 KB instead of 94, a server name, messages and IDs to switch off, and their format in our apps for years |
+| Sentry's libraries in the app | 520 KB instead of 74, a server name, messages and IDs to switch off, and their format in our apps for years |
 | Minidumps | Contain memory, and with it what people typed. 116 KB more on Android |
 | Our own crash handler everywhere | Unneeded where the system records crashes itself, and one more thing that can fail in a broken program |
 | Letting GlitchTip find the names | It can, but groups by what the app sends, and a sender's own words could reach a public issue |

@@ -18,7 +18,7 @@ pub use reports::Reporting;
 
 use counting::{About, Answer, Counting, day_from, day_of, text_of};
 use file::{Kept, lock};
-use messages::{Crash, Message, Mistake, Place, version};
+use messages::{Crash, Details, Message, Mistake, Place, json, pretty, version};
 use reports::Reports;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -65,7 +65,7 @@ pub trait Platform: Send + Sync {
     fn device(&self) -> Device;
     /// Sends JSON, with the fixed `User-Agent` "say-so", no cookies, no language, and without following a redirect.
     fn post(&self, url: String, body: Vec<u8>) -> Posted;
-    /// What the system noted later than this, in milliseconds since 1970.
+    /// What the system noted later than this, in milliseconds since 1970. The newest first.
     fn crashes(&self, after: i64) -> Vec<SystemCrash>;
 }
 
@@ -205,7 +205,7 @@ impl SaySo {
             task_finished: AtomicBool::new(false),
         });
         let started = say_so.clone();
-        thread::spawn(move || {
+        aside(move || {
             thread::sleep(SHORT_START);
             let _ = started.reports.change(|reports| reports.short_starts = 0);
         });
@@ -214,7 +214,7 @@ impl SaySo {
 
     /// Call it at the start and whenever the app comes back. Sends what is due, on a thread of its own.
     pub fn came_to_front(self: Arc<Self>) {
-        thread::spawn(move || {
+        aside(move || {
             self.collect();
             self.send_count();
             self.send_reports();
@@ -266,7 +266,7 @@ impl SaySo {
         let day = day_of(now());
         counting.open(day, &self.origin.version);
         let message = counting.message(day, &self.about).or_else(|| Counting::default().message(day, &self.about));
-        serde_json::to_string_pretty(&message).expect("plain data")
+        pretty(&json(&message))
     }
 
     pub fn reporting(&self) -> Reporting {
@@ -297,7 +297,7 @@ impl SaySo {
     /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`].
     pub fn send_report(self: Arc<Self>, id: &str, note: Option<String>) {
         let _ = self.reports.change(|reports| reports.approve(id, note.as_deref()));
-        thread::spawn(move || self.send_reports());
+        aside(move || self.send_reports());
     }
 
     pub fn discard_report(&self, id: &str) {
@@ -306,7 +306,7 @@ impl SaySo {
 
     /// A report about a problem that the person describes, to be shown and then sent. None if the text is empty.
     pub fn describe_problem(&self, note: &str) -> Option<Report> {
-        let crash = Crash { source: "person", kind: "problem", ..Default::default() };
+        let crash = Crash { source: "person".into(), kind: "problem", ..Default::default() };
         let mut message = self.message(self.origin.clone(), now(), crash);
         if !message.set_note(note) {
             return None;
@@ -321,9 +321,8 @@ impl SaySo {
         let place = |function: Function| Place::named(&function.name, function.line);
         let errors =
             errors.into_iter().map(|error| Mistake { kind: error.name, stack: error.stack.into_iter().map(place).collect() });
-        let mut message =
-            self.message(self.origin.clone(), now(), Crash { kind: "exception", errors: errors.collect(), ..Default::default() });
-        message.source = source.into();
+        let crash = Crash { source: source.into(), kind: "exception", errors: errors.collect(), ..Default::default() };
+        let message = self.message(self.origin.clone(), now(), crash);
         let _ = self.reports.change(|reports| reports.add(message));
     }
 
@@ -349,14 +348,13 @@ impl SaySo {
                     // Without an origin it is from before the app had this crate, and nobody knows from which version
                     (at, str::from_utf8(&origin).ok().and_then(Origin::read).zip(crash))
                 });
-            let mut recorded: Vec<_> = recorded.collect();
-            recorded.sort_by_key(|(at, _)| *at);
+            let recorded: Vec<_> = recorded.collect();
             let _ = self.reports.change(|reports| {
                 reports.drop_drafts();
                 for (origin, at, crash) in noted {
                     reports.add(self.message(origin, at, crash));
                 }
-                for (at, crash) in recorded {
+                for (at, crash) in recorded.into_iter().rev() {
                     if at <= reports.seen {
                         continue; // Another process of the app was faster
                     }
@@ -372,9 +370,8 @@ impl SaySo {
     fn message(&self, origin: Origin, at: i64, crash: Crash) -> Message {
         let mut random = [0; 16];
         getrandom::fill(&mut random).expect("a system without random numbers");
-        let mut message = Message {
+        let details = Details {
             v: 1,
-            id: random.iter().map(|byte| format!("{byte:02x}")).collect(),
             app: self.about.app.clone(),
             version: origin.version,
             build: origin.build,
@@ -383,16 +380,18 @@ impl SaySo {
             device: self.device.model.clone(),
             arch: std::env::consts::ARCH.into(),
             lib: env!("CARGO_PKG_VERSION").into(),
-            source: crash.source.into(),
+            source: crash.source,
+            modules: crash.modules,
+            errors: crash.errors,
+        };
+        Message {
+            id: random.iter().map(|byte| format!("{byte:02x}")).collect(),
             kind: crash.kind.into(),
             day: text_of(day_of(at)),
             times: 1,
-            modules: crash.modules,
-            errors: crash.errors,
             note: None,
-        };
-        message.fit();
-        message
+            details: details.fit(),
+        }
     }
 
     /// One at a time, over all windows and processes of the app.
@@ -412,7 +411,7 @@ impl SaySo {
                     if !self.counting.change(|counting| counting.sending(&asked, now)).unwrap_or(false) {
                         return;
                     }
-                    self.post("count", serde_json::to_vec(&message).expect("plain data"))
+                    self.post("count", json(&message).into_bytes())
                 }
                 None => Answer::Day(day), // The server has counted that day
             };
@@ -457,8 +456,13 @@ impl SaySo {
     }
 }
 
+/// On a thread of its own
+fn aside(work: impl FnOnce() + Send + 'static) {
+    thread::spawn(Box::new(work) as Box<dyn FnOnce() + Send>);
+}
+
 fn shown(message: &Message) -> Report {
-    Report { id: message.id.clone(), text: message.pretty() }
+    Report { id: message.id.clone(), text: pretty(&message.text()) }
 }
 
 fn is_name(text: &str) -> bool {
@@ -564,7 +568,7 @@ mod tests {
         let functions = waiting.iter().map(|waiting| waiting.message.text().split("a.b.").nth(1).unwrap()[..1].to_owned());
         assert_eq!(functions.collect::<String>(), "cad");
         assert_eq!(waiting.iter().map(|waiting| waiting.message.times).collect::<Vec<_>>(), [1, 2, 1]);
-        assert!(waiting.iter().all(|waiting| waiting.message.version == "1.3.0"));
+        assert!(waiting.iter().all(|waiting| waiting.message.details.contains(r#""version":"1.3.0""#)));
         fs::remove_dir_all(folder("newest")).unwrap();
     }
 

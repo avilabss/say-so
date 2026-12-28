@@ -5,7 +5,7 @@ use crate::messages::{Crash, MOST_MODULES, MOST_PLACES, Mistake, Place};
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, c_void};
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, panic, process, slice};
@@ -309,16 +309,17 @@ mod signals {
 
 /// What earlier processes noted, with the second in which it happened. Takes the files away.
 pub fn collect(folder: &Path) -> Vec<(Origin, i64, Crash)> {
-    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    let notes =
-        files.filter(|path: &PathBuf| path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"crash-")));
-    notes
-        .filter_map(|path| {
-            let text = fs::read_to_string(&path);
-            fs::remove_file(&path).ok()?;
-            read(&text.ok()?)
-        })
-        .collect()
+    let mut found = vec![];
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if file.file_name().as_encoded_bytes().starts_with(b"crash-") {
+            let text = fs::read_to_string(file.path());
+            // One that can't be removed would be reported at every start
+            if fs::remove_file(file.path()).is_ok() {
+                found.extend(text.ok().and_then(|text| read(&text)));
+            }
+        }
+    }
+    found
 }
 
 fn read(text: &str) -> Option<(Origin, i64, Crash)> {
@@ -326,9 +327,9 @@ fn read(text: &str) -> Option<(Origin, i64, Crash)> {
     let origin = Origin::read(lines.next()?)?;
     let (what, when) = lines.next()?.split_once(' ')?;
     let mut crash = match what {
-        "panic" => Crash { source: "panic-hook", kind: "panic", ..Default::default() },
-        "SIGABRT" => Crash { source: "signal", kind: "abort", ..Default::default() },
-        _ => Crash { source: "signal", kind: "fault", ..Default::default() },
+        "panic" => Crash { source: "panic-hook".into(), kind: "panic", ..Default::default() },
+        "SIGABRT" => Crash { source: "signal".into(), kind: "abort", ..Default::default() },
+        _ => Crash { source: "signal".into(), kind: "fault", ..Default::default() },
     };
     let mut numbers = vec![];
     let mut stack = vec![];

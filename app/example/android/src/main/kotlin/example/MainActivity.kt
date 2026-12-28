@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.widget.Button
 import android.widget.CheckBox
@@ -11,6 +12,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 import sayso.Report
 import sayso.Reporting
@@ -19,12 +21,14 @@ import sayso.startSaySo
 import uniffi.example_library.crash
 
 class ExampleApp : Application() {
-    lateinit var saySo: SaySo
-        private set
+    private val starting = FutureTask { startSaySo(this, server = BuildConfig.SERVER, name = "example") }
+
+    /** Waits until it has started, so not on the main thread before the first picture. */
+    val saySo: SaySo get() = starting.get()
 
     override fun onCreate() {
         super.onCreate()
-        saySo = startSaySo(this, server = BuildConfig.SERVER, name = "example")
+        Thread(starting).start()
     }
 }
 
@@ -64,16 +68,23 @@ class MainActivity : Activity() {
             button("exception") { opens("/a/private/name.pdf") }
             button("hang") { SystemClock.sleep(60_000) }
         }
-        showCountQuestion()
-        thread {
-            val report = saySo.crashToAskAbout() ?: return@thread
-            runOnUiThread { showReport("The app stopped unexpectedly last time", report) }
+        countQuestion.visibility = LinearLayout.GONE
+        // Once there is nothing else to do, which is after the first picture
+        Looper.myQueue().addIdleHandler {
+            thread {
+                val report = saySo.crashToAskAbout()
+                runOnUiThread {
+                    showCountQuestion()
+                    if (report != null) showReport("The app stopped unexpectedly last time", report)
+                }
+            }
+            false
         }
     }
 
     override fun onStart() {
         super.onStart()
-        saySo.cameToFront()
+        thread { saySo.cameToFront() }
     }
 
     private fun opens(name: String): Nothing = try {

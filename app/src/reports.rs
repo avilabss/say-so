@@ -133,14 +133,13 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::tests::sample;
 
     /// Noon on 2026-12-28, the day after the samples
     const NOW: i64 = 20_815 * 24 * HOUR + 12 * HOUR;
 
     fn crash(id: &str, kind: &str) -> Message {
-        let sample: Message = serde_json::from_value(sample("report/accepted/android-fault")).unwrap();
-        Message { id: id.into(), kind: kind.into(), ..sample }
+        let day = "2026-12-27".into();
+        Message { id: id.into(), kind: kind.into(), day, times: 1, note: None, details: r#""v":1"#.into() }
     }
 
     fn ids(messages: Vec<Message>) -> Vec<String> {

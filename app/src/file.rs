@@ -1,10 +1,10 @@
 //! What is kept on the device, as a few small files.
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs::{self, File};
+use std::io;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{io, io::Write};
 
 /// Something kept in a file that every window and process of the app may read and change.
 pub struct Kept<T> {
@@ -29,32 +29,37 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
 
     /// Fails if it can't be written, such as on a full disk.
     pub fn change<R>(&self, change: impl FnOnce(&mut T) -> R) -> io::Result<R> {
-        let _alone = lock(self.file.with_extension("lock"))?;
-        self.change_alone(change)
+        let (mut change, mut result) = (Some(change), None);
+        let once = &mut |kept: &mut T| result = change.take().map(|change| change(kept));
+        self.change_any(once, false)?;
+        Ok(result.expect("called once"))
     }
 
     /// For a no. If it can't be written, the file goes, so that no old yes is left and the person is asked again.
-    pub fn withdraw(&self, change: impl FnOnce(&mut T)) -> io::Result<()> {
+    pub fn withdraw(&self, mut change: impl FnMut(&mut T)) -> io::Result<()> {
+        self.change_any(&mut change, true)
+    }
+
+    /// Not made anew for each kind of change, which would add 5 KB to an app's download.
+    fn change_any(&self, change: &mut dyn FnMut(&mut T), or_remove: bool) -> io::Result<()> {
         let alone = lock(self.file.with_extension("lock"));
-        let result = alone.as_ref().map_or_else(|error| Err(error.kind().into()), |_| self.change_alone(change));
-        if result.is_err() {
+        let result = alone.as_ref().map_err(|error| error.kind().into()).and_then(|_| {
+            let before = self.read();
+            let mut after = before.clone();
+            change(&mut after);
+            if after != before || self.is_outdated.load(Ordering::Relaxed) {
+                // Renamed into place, so that nobody ever finds half a file
+                let new = self.file.with_extension("new");
+                fs::write(&new, serde_json::to_string(&after)?)?;
+                fs::rename(new, &self.file)?;
+                self.is_outdated.store(false, Ordering::Relaxed);
+            }
+            Ok(())
+        });
+        if or_remove && result.is_err() {
             self.is_outdated.store(fs::remove_file(&self.file).is_err(), Ordering::Relaxed);
         }
         result
-    }
-
-    fn change_alone<R>(&self, change: impl FnOnce(&mut T) -> R) -> io::Result<R> {
-        let before = self.read();
-        let mut after = before.clone();
-        let result = change(&mut after);
-        if after != before || self.is_outdated.load(Ordering::Relaxed) {
-            // Renamed into place, so that nobody ever finds half a file
-            let new = self.file.with_extension("new");
-            File::create(&new)?.write_all(&serde_json::to_vec(&after)?)?;
-            fs::rename(new, &self.file)?;
-            self.is_outdated.store(false, Ordering::Relaxed);
-        }
-        Ok(result)
     }
 }
 

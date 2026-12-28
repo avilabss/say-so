@@ -1,7 +1,6 @@
 //! When to count, and what to say. Knows nothing of files or networks, and is told the time.
-use crate::messages::Count;
+use crate::messages::{Count, json};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use time::{Date, Duration, Month, OffsetDateTime};
 
 const EPOCH: Date = OffsetDateTime::UNIX_EPOCH.date();
@@ -37,7 +36,8 @@ pub struct Counting {
 struct Uses {
     day: Day,
     version: String,
-    times: BTreeMap<String, u8>,
+    /// How often each feature was used. A map would add 4 KB to an app's download for what is a handful of names
+    times: Vec<(String, u8)>,
 }
 
 /// What every message says about its app
@@ -77,7 +77,7 @@ impl Counting {
         if self.allowed != Some(true) || self.today.as_ref().is_some_and(|uses| uses.day == day && uses.version == version) {
             return;
         }
-        let last = self.today.replace(Uses { day, version: version.into(), times: BTreeMap::new() });
+        let last = self.today.replace(Uses { day, version: version.into(), times: vec![] });
         if let Some(last) = last.filter(|last| last.day != day) {
             self.before = Some(last);
         }
@@ -87,7 +87,11 @@ impl Counting {
     pub fn used(&mut self, day: Day, version: &str, feature: &str) -> bool {
         self.open(day, version);
         let Some(uses) = self.today.as_mut().filter(|_| self.allowed == Some(true)) else { return false };
-        let times = uses.times.entry(feature.into()).or_default();
+        let known = uses.times.iter().position(|(name, _)| name == feature).unwrap_or_else(|| {
+            uses.times.push((feature.into(), 0));
+            uses.times.len() - 1
+        });
+        let times = &mut uses.times[known].1;
         let more = *times < 21; // The highest step begins there
         *times += more as u8;
         more
@@ -137,7 +141,7 @@ impl Counting {
             again: self.again,
         };
         // The server takes 4,096 bytes, and a later try may have to add `again`. Only a part of the features would look like all
-        if serde_json::to_vec(&message).expect("plain data").len() + r#","again":true"#.len() > 4096 {
+        if json(&message).len() + r#","again":true"#.len() > 4096 {
             message.used = None;
         }
         Some(message)

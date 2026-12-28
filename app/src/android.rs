@@ -8,8 +8,11 @@ pub fn native_crash(record: &[u8]) -> Option<Crash> {
     let thread = number(record, 6)?;
     let signal =
         fields(record).find(|(field, _)| *field == 10).and_then(|(_, signal)| text(signal.bytes()?, 2)).unwrap_or_default();
-    let mut crash =
-        Crash { source: "android-exit-info", kind: if signal == "SIGABRT" { "abort" } else { "fault" }, ..Default::default() };
+    let mut crash = Crash {
+        source: "android-exit-info".into(),
+        kind: if signal == "SIGABRT" { "abort" } else { "fault" },
+        ..Default::default()
+    };
     let threads = fields(record).filter(|(field, _)| *field == 16).filter_map(|(_, entry)| entry.bytes());
     let failed = threads
         .filter(|entry| number(entry, 1) == Some(thread))
@@ -33,7 +36,7 @@ pub fn native_crash(record: &[u8]) -> Option<Crash> {
 
 /// Of an app that no longer answered: a text with every thread, of which this reads the one for the screen.
 pub fn hang(record: &str) -> Option<Crash> {
-    let mut crash = Crash { source: "android-exit-info", kind: "hang", ..Default::default() };
+    let mut crash = Crash { source: "android-exit-info".into(), kind: "hang", ..Default::default() };
     let lines = record.lines().skip_while(|line| !line.starts_with("\"main\" ")).skip(1).take_while(|line| !line.is_empty());
     let mut stack = vec![];
     for line in lines {
@@ -161,7 +164,7 @@ mod tests {
         .concat();
         let named = |name: &str| Place::named(name, None);
         let expected = Crash {
-            source: "android-exit-info",
+            source: "android-exit-info".into(),
             kind: "fault",
             modules: vec![Module { id: Some("d29b".into()), name: "libcore.so".into() }],
             errors: vec![Mistake {
