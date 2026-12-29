@@ -3,7 +3,9 @@
 # Backups made before still have it: those here for a week, those on another machine for as long as that one keeps them.
 set -eu
 cd "$(dirname "$0")"
-if ! echo "${1:-}" | grep -qxE '[0-9a-f]{32}'; then
+# Apple's alerts break the number over two lines with a hyphen, and people may copy that
+set -- "$(printf %s "${1:-}" | tr -d ' -')"
+if ! echo "$1" | grep -qxE '[0-9a-f]{32}'; then
     echo "usage: $0 <the report's number, 32 of 0-9 a-f>" >&2
     exit 1
 fi
