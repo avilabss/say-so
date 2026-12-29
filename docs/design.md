@@ -6,7 +6,7 @@ called an estimate.
 
 **In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
 sends short JSON messages of our own to one small server. That server adds up the counts, turns code positions into names,
-passes reports to GlitchTip and keeps the GitHub issues current. It adds 72 to 84 KB to an app's download and runs on one
+passes reports to GlitchTip and keeps the GitHub issues current. It adds 74 to 86 KB to an app's download and runs on one
 server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
 
 ## In the app
@@ -17,12 +17,12 @@ system is one file that reads the system's crash record and posts the message wi
 
 | Added to an app's core (**m**) | Android arm64, compressed | iPhone, compressed | Windows x64, compressed |
 |---|---|---|---|
-| **Our crate, system's HTTP client** | **81 KB**, about 18 of them its bindings for Kotlin | **72 KB** | **84 KB** |
+| **Our crate, system's HTTP client** | **85 KB**, about 18 of them its bindings for Kotlin | **74 KB** | **86 KB** |
 | The part of it that catches panics, alone | 18 KB | not needed | 16 KB |
 | Our crate, HTTP client in Rust (`ureq`) | 154 KB | | 156 KB |
 | Sentry's Rust crate | 520 KB | | 458 KB |
 
-The 81 KB are many small parts (**m**): the bindings about 18, reading and writing JSON about 11, the rest is the rules themselves, what
+The 85 KB are many small parts (**m**): the bindings about 18, reading and writing JSON about 11, the rest is the rules themselves, what
 they need of Rust's standard library, and the tables for walking the stack. Dates and random numbers are under 1 KB. It was 100
 before saving the state was made once instead of for every setting, reports were kept as finished text, and two sorts, a map and a
 second printer for JSON were gone. Left out as not worth it: stronger optimisation (3 KB) and a JSON reader of our own.
@@ -84,11 +84,14 @@ library of 168 KB (**m**).
   leaves an empty file and then lets the crash go on, with the same signal and places in MetricKit as without it (**m**). The handler raises the
   signal again, since a sent one looks like a fault but wouldn't come back by itself. Apple's record stays the same (**m**). After eight short looks
   in a row, `should_ask_first` took under 8 ms on both Galaxys, and on the Mac and the iPhone as long as at the first start (**m**). It waits
-  0.1 seconds at most there, however slow the system's records are.
-- **"Always" and "Never" hold by when it crashed,** not by when that becomes known. So a change first collects what there is. If a crash is dated later
-  than now, the clock was put back, and the person is asked.
-- **Whose crash it was,** if a test build has the same application ID but its own folder: Android keeps a short number of the folder with its record.
-  MetricKit offers nothing like it, so there only another bundle ID helps.
+  0.1 seconds at most there, however slow the system's records are. Only if the app ended while it read them, the next start gives them the 3 seconds.
+- **A crash belongs to a start of the app,** and each start keeps what the person had chosen when it ended. So a crash that only becomes known later
+  is asked about, sent or forgotten by the choice of its time, whatever the clock said. Each start has a random number that goes with its notes
+  and with Android's record, and stays on the device. Windows' log names the process. MetricKit has only the second, which has to do.
+- **A test build** with the same application ID but its own folder doesn't know the numbers of the other's starts, so each sees only its own crashes.
+  With MetricKit there is no way to tell, so there only another bundle ID helps.
+- **The crate's notes are read before the system's records,** and stay until their reports are written down. An app that crashes soon again may
+  never get to the end of slow records.
 - **MetricKit repeats a place** for each function that the compiler put into another. Only one is kept. A function that calls itself is then
   there twice: where it stopped, and where it called itself.
 
@@ -241,7 +244,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 
 | Instead | Why not |
 |---|---|
-| Sentry's libraries in the app | 520 KB instead of 81, a server name, messages and IDs to switch off, and their format in our apps for years |
+| Sentry's libraries in the app | 520 KB instead of 85, a server name, messages and IDs to switch off, and their format in our apps for years |
 | Minidumps | Contain memory, and with it what people typed. 116 KB more on Android |
 | Our own crash handler everywhere | Unneeded where the system records crashes itself, and one more thing that can fail in a broken program |
 | Letting GlitchTip find the names | It can, but groups by what the app sends, and a sender's own words could reach a public issue |

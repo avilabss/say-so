@@ -1,6 +1,6 @@
 //! What MetricKit tells of on iPhone, iPad and Mac. It does so on its own thread and whenever it likes, mostly right after the start.
 use crate::messages::{Crash, Mistake, Place, kind_of, version};
-use crate::{Origin, SaySo, aside, now};
+use crate::{Origin, SaySo, aside, now_exactly};
 use std::ffi::{CStr, CString, c_void};
 use std::fs;
 use std::mem::zeroed;
@@ -54,12 +54,9 @@ impl SaySo {
         };
         let message = self.message(origin, recorded.at, crash);
         let _ = self.reports.change(|reports| {
-            // MetricKit also tells of what happened before the app's data was cleared
-            if recorded.at >= reports.seen / 1000 {
-                if message.kind != "hang" {
-                    reports.failed_about(recorded.at); // Where there was no stack left to mark it on
-                }
-                reports.add(message, recorded.at, now());
+            let is_hang = message.kind == "hang";
+            if let Some(choice) = reports.recorded(recorded.at, is_hang, &self.this, now_exactly()) {
+                reports.add(message, recorded.at * 1000, choice);
             }
         });
         // For who chose to always send, as the start has already looked for what is due
@@ -224,7 +221,7 @@ mod tests {
             unsafe { libc::raise(libc::SIGBUS) };
         }
         extern "C" fn later(_: i32) {
-            unsafe { libc::_exit(43) };
+            unsafe { libc::_exit(43) }; // As no signal and no shell uses it
         }
         let set = |signal, handler: extern "C" fn(i32)| unsafe { libc::signal(signal, handler as *const () as usize) };
         let Ok(how) = std::env::var("SAY_SO_TEST") else {
@@ -244,7 +241,7 @@ mod tests {
                 libc::kill(libc::getpid(), libc::SIGTRAP);
                 std::thread::sleep(std::time::Duration::from_secs(1)); // Another thread may be the one that gets it
             } else {
-                std::ptr::without_provenance_mut::<u8>(64).write_volatile(1);
+                std::ptr::without_provenance_mut::<u8>(64).write_volatile(1); // In the first page, which nobody ever gets
             }
         }
     }

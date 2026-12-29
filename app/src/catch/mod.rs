@@ -59,10 +59,10 @@ impl Write for Note {
 }
 
 /// Notes Rust's panics, and on Linux and Windows the faults of all code. Android notes those itself.
-pub fn install(folder: &Path, origin: &Origin) {
+pub fn install(folder: &Path, origin: String) {
     let program = std::env::current_exe().ok().and_then(|path| Some(path.file_name()?.to_str()?.to_owned()));
     let Some(file) = path0(folder.join(format!("crash-{}", this_process()))) else { return };
-    if READY.set(Ready { file, origin: origin.text(), program: program.unwrap_or_default() }).is_err() {
+    if READY.set(Ready { file, origin, program: program.unwrap_or_default() }).is_err() {
         return; // Once is enough
     }
     let others = panic::take_hook();
@@ -137,26 +137,33 @@ impl Note {
     }
 }
 
-/// What earlier processes noted: which process, what was running, when in milliseconds since 1970, and the crash. Takes the files away.
-pub fn collect(folder: &Path) -> Vec<(String, Origin, i64, Crash)> {
-    let mut found = vec![];
-    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let name = file.file_name();
-        if let Some(process) = name.to_str().and_then(|name| name.strip_prefix("crash-")) {
-            let text = fs::read_to_string(file.path());
-            // One that can't be removed would be reported at every start
-            if fs::remove_file(file.path()).is_ok() {
-                found.extend(text.ok().and_then(|text| read(process, &text)));
-            }
-        }
-    }
-    found
+/// What an earlier process noted
+pub struct Noted {
+    /// Its number, or the name of the file if it had none
+    pub start: String,
+    pub origin: Origin,
+    /// In milliseconds since 1970
+    pub at: i64,
+    pub crash: Crash,
 }
 
-fn read(process: &str, text: &str) -> Option<(String, Origin, i64, Crash)> {
+/// The files of earlier processes, each with what it says. None for one that can't be read.
+pub fn notes(folder: &Path) -> Vec<(PathBuf, Option<Noted>)> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    files
+        .filter_map(|file| {
+            let name = file.file_name().into_string().ok().filter(|name| name.starts_with("crash-"))?;
+            let text = fs::read_to_string(file.path());
+            Some((file.path(), text.ok().and_then(|text| read(name, &text))))
+        })
+        .collect()
+}
+
+fn read(file: String, text: &str) -> Option<Noted> {
     let mut lines = text.lines();
-    let (origin, at) = (Origin::read(lines.next()?)?, lines.next()?.parse::<i64>().ok()?);
+    let (origin, start) = Origin::read(lines.next()?)?;
+    let at = lines.next()?.parse::<i64>().ok()?;
     // Before the first release these were seconds, which for milliseconds would be a day in 1970
     let at = if at < 100_000_000_000 { at * 1000 } else { at };
-    Some((process.into(), origin, at, note::read(lines)?))
+    Some(Noted { start: if start.is_empty() { file } else { start.into() }, origin, at, crash: note::read(lines)? })
 }

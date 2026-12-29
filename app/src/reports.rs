@@ -12,7 +12,6 @@ pub const SHORT_START: i64 = 10_000;
 /// the sending that ends the app
 const MOST_CUT_OFF: u8 = 3;
 /// Of an app that runs several times at once, one process may go on for long while others come and go
-#[cfg(any(windows, test))]
 const STARTS_KEPT: usize = 32;
 
 /// What the person chose for reports of crashes
@@ -29,22 +28,16 @@ pub enum Reporting {
 #[serde(default)]
 pub struct Reports {
     pub reporting: Reporting,
-    /// In seconds since 1970
-    chosen_at: i64,
-    /// When the last "Never" ended, in seconds since 1970. What crashed until then is never asked about, also if it only becomes
-    /// known later
-    never_until: Option<i64>,
-    /// When the newest crash that the system recorded and we have seen was, in milliseconds since 1970. At first when the app was
-    /// started for the first time, as what the system knows of earlier isn't from this installation, or was answered in it
+    /// Until when the system's records of crashes are read, in milliseconds since 1970. At first when the app was started for the
+    /// first time, as what the system knows of earlier isn't from this installation, or was answered in it
     pub seen: i64,
-    /// For Windows, whose log has the crashes of all programs and all accounts, and doesn't tell the app's version
-    #[cfg(any(windows, test))]
+    /// This start and those before, the newest last
     starts: Vec<Start>,
     /// Starts in a row that ended within seconds, for whatever reason
     pub short_starts: u8,
-    /// This start and the two before, the newest last
-    recent: Vec<Recent>,
-    /// In the order in which they became known. Those that become known together are sorted by their time
+    /// Reading the system's records has begun and not ended, so the app ended in the middle of it
+    pub is_reading: bool,
+    /// By when it happened, the newest last
     pub waiting: Vec<Waiting>,
     tried_at: Option<i64>,
     /// Tries in a row that the app ended in
@@ -52,41 +45,47 @@ pub struct Reports {
     stopped_at: Option<i64>,
 }
 
-/// Whether a start failed. Never sent
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Recent {
+/// One start of the app until it ended. Never sent
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Start {
+    /// Goes with the notes and records of its crash
+    pub id: String,
+    /// For Windows, whose log has the crashes of all programs and all accounts, and only names the process
+    #[cfg(windows)]
+    pub process: String,
+    /// As [`crate::Origin`] writes it. That log doesn't tell the app's version either
+    #[cfg(windows)]
+    pub origin: String,
     /// In milliseconds since 1970, as an app can start, crash and start again within one second
-    at: i64,
-    /// When it is known to have crashed, if within seconds. Not if it only ended: people look at something and close the app, and
-    /// systems end it when they need the memory
-    failed_at: Option<i64>,
+    pub at: i64,
+    /// What the person had chosen when it ended. It decides about its crash whenever that becomes known, whatever the clock said and
+    /// whatever was chosen since
+    pub choice: Reporting,
+    /// Not if it only ended: people look at something and close the app, and systems end it when they need the memory
+    pub crashed_at: Option<i64>,
 }
 
-/// A process of this app, whose crash is not known. Never sent
-#[cfg(any(windows, test))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Start {
-    process: String,
-    /// As [`crate::Origin`] writes it
-    origin: String,
+impl Start {
+    fn has_failed(&self) -> bool {
+        self.crashed_at.is_some_and(|at| (0..=SHORT_START).contains(&(at - self.at)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Waiting {
     /// May be sent, and so doesn't change any more
     pub approved: bool,
-    /// When it happened, in seconds since 1970. Never sent, as the message has the day
+    /// "Always" was chosen when it happened. It is a yes to what happens from then on, so not to what was already waiting
+    #[serde(default)]
+    is_agreed: bool,
+    /// When it happened, in milliseconds since 1970. Never sent, as the message has the day
     #[serde(default)]
     at: i64,
     pub message: Message,
 }
 
 impl Waiting {
-    /// "Always" is a yes to what happens from then on, so not to what was already waiting.
-    fn is_agreed(&self, always_since: Option<i64>) -> bool {
-        always_since.is_some_and(|since| self.at > since)
-    }
-
     /// Versions before the first release also kept described problems here that nobody had agreed to send. "Always" is no yes
     /// to these
     fn is_undecided_crash(&self) -> bool {
@@ -94,88 +93,109 @@ impl Waiting {
     }
 }
 
-#[cfg(any(windows, test))]
-impl Reports {
-    pub fn started(&mut self, process: String, origin: String) {
-        self.starts.push(Start { process, origin });
-        self.starts.drain(..self.starts.len().saturating_sub(STARTS_KEPT));
-    }
-
-    /// What was running in a process that crashed. None if it isn't ours, or this was asked before: then the crash is known.
-    pub fn crashed(&mut self, process: &str) -> Option<String> {
-        let start = self.starts.iter().position(|start| start.process == process)?;
-        Some(self.starts.remove(start).origin)
-    }
-}
-
 impl Reports {
     /// The app starts. Tells how many starts right before this one were short.
-    pub fn begin(&mut self, now: i64) -> u8 {
-        self.recent.push(Recent { at: now, failed_at: None });
-        self.recent.drain(..self.recent.len().saturating_sub(3));
+    pub fn begin(&mut self, start: Start) -> u8 {
+        self.seen = self.seen.min(start.at); // If the clock was put back, or nothing would be seen until it is that late again
+        self.starts.push(Start { choice: self.reporting, ..start });
+        self.starts.drain(..self.starts.len().saturating_sub(STARTS_KEPT));
         self.short_starts = self.short_starts.saturating_add(1);
         self.short_starts - 1
     }
 
-    /// The app crashed then, in milliseconds since 1970. May be told more than once.
-    pub fn failed(&mut self, at: i64) {
-        let start = self.recent.iter_mut().rev().find(|start| start.at <= at);
-        if let Some(start) = start.filter(|start| at - start.at <= SHORT_START) {
-            start.failed_at.get_or_insert(at);
-        }
+    /// The start that crashed then, in milliseconds since 1970. None if there is none such, or its crash is known.
+    pub fn crashed(&mut self, which: &dyn Fn(&Start) -> bool, at: i64) -> Option<&Start> {
+        let start = self.starts.iter_mut().rev().find(|start| which(start)).filter(|start| start.crashed_at.is_none())?;
+        start.crashed_at = Some(at);
+        Some(start)
     }
 
-    /// The app crashed in this second or up to one before, but not in the newest start. That is the one which hears of it.
-    #[cfg(any(target_vendor = "apple", test))]
-    pub fn failed_about(&mut self, second: i64) {
-        // An app can start again within the second in which it crashed, and one crash isn't two failed starts
-        let is_known = |start: &Recent| start.failed_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
-        let newest = self.recent.pop();
-        if !self.recent.iter().any(is_known) {
-            self.failed(second * 1000 + 999); // A start is before its crash
+    /// What was running in a process of ours, as [`crate::Origin`] writes it
+    #[cfg(windows)]
+    pub fn origin_of(&self, process: &str) -> Option<String> {
+        self.starts.iter().rev().find(|start| start.process == process).map(|start| start.origin.clone())
+    }
+
+    /// A note of a crash, with what the person had chosen then. None if the crash is known.
+    #[cfg(any(target_os = "android", target_os = "linux", windows, test))]
+    pub fn noted(&mut self, id: &str, at: i64) -> Option<Reporting> {
+        if !self.starts.iter().any(|start| start.id == id) {
+            // From a version before the first release, or it couldn't be written down. Now it is, should the note come again
+            self.starts.insert(0, Start { id: id.into(), ..Default::default() });
         }
-        self.recent.extend(newest);
+        self.crashed(&|start| start.id == id, at).map(|start| start.choice)
+    }
+
+    /// What the person had chosen when the app crashed or hung in this second, for MetricKit, which doesn't say in which start.
+    /// `this` is the start that hears of it, so not that one. None if it is from before this installation.
+    #[cfg(any(target_vendor = "apple", test))]
+    pub fn recorded(&mut self, second: i64, is_hang: bool, this: &str, now: i64) -> Option<Reporting> {
+        let latest = second * 1000 + 999; // A start is before its crash
+        let mut others = self.starts.iter_mut().rev().filter(|start| start.id != this);
+        if second * 1000 > now {
+            // The clock was put back since, so no time tells which start it was
+            return Some(if others.any(|start| start.choice == Reporting::Never) { Reporting::Never } else { Reporting::Ask });
+        }
+        // The app may have started again within that second, and one crash isn't two failed starts. The record is made after our
+        // mark, so its second can be the next one
+        let is_marked = |start: &Start| start.crashed_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
+        let mut found = None;
+        for start in others {
+            let is_marked = is_marked(start);
+            if is_marked || found.is_none() && start.at <= latest {
+                found = Some(start);
+            }
+            if is_marked {
+                break;
+            }
+        }
+        let Some(start) = found else { return (latest >= self.seen).then_some(Reporting::Ask) };
+        if !is_hang {
+            start.crashed_at.get_or_insert(latest); // Where there was no stack left to mark it on
+        }
+        Some(start.choice)
     }
 
     /// Whether the two starts before this one crashed, and there may be something to do about it.
     pub fn keeps_failing(&self) -> bool {
-        self.reporting != Reporting::Never
-            && matches!(self.recent[..], [Recent { failed_at: Some(_), .. }, Recent { failed_at: Some(_), .. }, _])
+        self.reporting != Reporting::Never && self.last_two().iter().filter(|start| start.has_failed()).count() == 2
     }
 
     /// Whether at least one of them is known to have crashed.
     pub fn has_failed(&self) -> bool {
-        self.recent.iter().any(|start| start.failed_at.is_some())
+        self.last_two().iter().any(Start::has_failed)
     }
 
-    fn always_since(&self) -> Option<i64> {
-        (self.reporting == Reporting::Always).then_some(self.chosen_at)
+    fn last_two(&self) -> &[Start] {
+        let before = &self.starts[..self.starts.len().saturating_sub(1)];
+        &before[before.len().saturating_sub(2)..]
     }
 
-    /// Something happened, in seconds since 1970. The same crash again only raises a number.
-    pub fn add(&mut self, message: Message, at: i64, now: i64) {
-        // From a time that is still to come, the clock was put back since. Then nobody knows what the person had chosen, and is asked
-        let at = if at > now { 0 } else { at };
-        if self.reporting == Reporting::Never || self.never_until.is_some_and(|until| at <= until) {
+    /// Something happened, in milliseconds since 1970, when the person had chosen this. The same crash again only raises a number.
+    pub fn add(&mut self, message: Message, at: i64, choice: Reporting) {
+        if self.reporting == Reporting::Never || choice == Reporting::Never {
             return;
         }
-        let since = self.always_since();
-        let mut new = Waiting { approved: false, at, message };
-        let same = self.waiting.iter().position(|known| {
-            !known.approved && known.is_agreed(since) == new.is_agreed(since) && known.message.is_same_crash(&new.message)
-        });
-        if let Some(same) = same.map(|same| self.waiting.remove(same).message) {
-            let Message { day, times, .. } = new.message;
-            new.message = Message { times: same.times.saturating_add(times), day, ..same };
+        let is_agreed = self.reporting == Reporting::Always && choice == Reporting::Always;
+        let mut new = Waiting { approved: false, is_agreed, at, message };
+        let same = self
+            .waiting
+            .iter()
+            .position(|known| !known.approved && known.is_agreed == is_agreed && known.message.is_same_crash(&new.message));
+        if let Some(known) = same.map(|same| self.waiting.remove(same)) {
+            let times = known.message.times.saturating_add(new.message.times);
+            let newer = if known.at > at { known.message.day.clone() } else { new.message.day };
+            new = Waiting { at: known.at.max(at), message: Message { times, day: newer, ..known.message }, ..new };
         }
-        self.waiting.push(new);
         // The newest is what the person just saw
+        let place = self.waiting.iter().position(|known| known.at > new.at).unwrap_or(self.waiting.len());
+        self.waiting.insert(place, new);
         self.waiting.drain(..self.waiting.len().saturating_sub(MOST_WAITING));
     }
 
     /// A problem that the person described, and has said yes to. Goes out at once.
     pub fn add_problem(&mut self, message: Message, at: i64) {
-        self.waiting.push(Waiting { approved: true, at, message });
+        self.waiting.push(Waiting { approved: true, is_agreed: false, at, message });
         self.tried_at = None;
     }
 
@@ -187,9 +207,8 @@ impl Reports {
 
     /// The newest crash that the person has to decide about.
     pub fn undecided(&self) -> Option<&Message> {
-        let since = self.always_since();
         let mut waiting = self.waiting.iter().rev();
-        waiting.find(|waiting| waiting.is_undecided_crash() && !waiting.is_agreed(since)).map(|waiting| &waiting.message)
+        waiting.find(|waiting| waiting.is_undecided_crash() && !waiting.is_agreed).map(|waiting| &waiting.message)
     }
 
     /// What is too old to be sent. To be called before anything is shown or approved, so that no yes is for nothing.
@@ -214,14 +233,20 @@ impl Reports {
         self.waiting.retain(|waiting| waiting.message.id != id);
     }
 
-    pub fn choose(&mut self, reporting: Reporting, now: i64) {
-        if self.reporting != reporting {
-            // What waits is from before, also if the clock was put back since
-            self.chosen_at = self.waiting.iter().map(|waiting| waiting.at).fold(now, i64::max);
+    /// `this` is the start in which the person chooses.
+    pub fn choose(&mut self, reporting: Reporting, this: &str) {
+        if self.reporting == reporting {
+            return;
         }
-        if self.reporting == Reporting::Never && reporting != Reporting::Never {
-            self.never_until = Some(now);
+        for start in &mut self.starts {
+            // The others have ended, or nobody knows. So a yes isn't for them, but a no is
+            start.choice = match (reporting, start.choice) {
+                _ if start.id == this => reporting,
+                (Reporting::Always, before) | (Reporting::Ask, before @ Reporting::Never) => before,
+                _ => reporting,
+            };
         }
+        self.waiting.iter_mut().for_each(|waiting| waiting.is_agreed = false);
         if self.reporting == Reporting::Always && reporting == Reporting::Ask {
             // These may have arrived already, so they can't be asked about as if they were new
             self.waiting.retain(|waiting| !waiting.approved || waiting.message.kind == "problem");
@@ -240,9 +265,8 @@ impl Reports {
         if is_within(self.tried_at, HOUR, now) && !is_cut_off || is_within(self.stopped_at, THIRTY_DAYS, now) {
             return vec![];
         }
-        let since = self.always_since();
         for waiting in &mut self.waiting {
-            waiting.approved |= waiting.is_undecided_crash() && waiting.is_agreed(since);
+            waiting.approved |= waiting.is_undecided_crash() && waiting.is_agreed;
         }
         let due: Vec<_> = self.waiting.iter().filter(|waiting| waiting.approved).map(|waiting| waiting.message.clone()).collect();
         if !due.is_empty() {
@@ -283,6 +307,10 @@ mod tests {
         Message { id: id.into(), kind: kind.into(), day, times: 1, note: None, details: r#""v":1"#.into() }
     }
 
+    fn start(id: &str, at: i64) -> Start {
+        Start { id: id.into(), at, ..Default::default() }
+    }
+
     fn ids(messages: Vec<Message>) -> Vec<String> {
         messages.into_iter().map(|message| message.id).collect()
     }
@@ -290,7 +318,7 @@ mod tests {
     #[test]
     fn nothing_goes_before_a_yes() {
         let mut reports = Reports::default();
-        reports.add(crash("a", "fault"), NOW, NOW);
+        reports.add(crash("a", "fault"), NOW, Reporting::Ask);
         assert!(reports.due(NOW).is_empty());
         assert_eq!(reports.undecided().unwrap().id, "a");
         reports.approve("a", Some(" It fell over. "));
@@ -305,116 +333,145 @@ mod tests {
     fn the_same_crash_is_one_report_until_it_is_approved() {
         let mut reports = Reports::default();
         for id in ["a", "b"] {
-            reports.add(crash(id, "fault"), NOW, NOW);
+            reports.add(crash(id, "fault"), NOW, Reporting::Ask);
         }
         assert_eq!((reports.waiting.len(), reports.waiting[0].message.times), (1, 2));
         reports.approve("a", None);
-        reports.add(crash("c", "fault"), NOW, NOW);
+        reports.add(crash("c", "fault"), NOW, Reporting::Ask);
         assert_eq!((reports.waiting.len(), reports.waiting[0].message.times), (2, 2));
     }
 
     #[test]
     fn always_and_never() {
         let mut reports = Reports::default();
-        reports.choose(Reporting::Always, NOW - 1);
-        reports.add(crash("a", "fault"), NOW, NOW);
+        reports.choose(Reporting::Always, "");
+        reports.add(crash("a", "fault"), NOW, Reporting::Always);
         assert_eq!(reports.undecided(), None);
         assert_eq!(ids(reports.due(NOW)), ["a"]);
         reports.tried();
-        reports.add(crash("b", "fault"), NOW, NOW);
+        reports.add(crash("b", "fault"), NOW, Reporting::Always);
         assert_eq!(reports.waiting.len(), 2, "the first one was tried, and doesn't change any more");
         assert!(reports.due(NOW + HOUR - 1).is_empty());
         assert_eq!(ids(reports.due(NOW + HOUR)), ["a", "b"]);
-        reports.add(crash("c", "fault"), NOW, NOW);
-        reports.choose(Reporting::Ask, NOW);
+        reports.add(crash("c", "fault"), NOW, Reporting::Always);
+        reports.choose(Reporting::Ask, "");
         assert!(!reports.may_send("a"));
         assert!(reports.due(NOW + 2 * HOUR).is_empty());
-        assert_eq!(
-            (reports.waiting.len(), reports.undecided().unwrap().id.as_str()),
-            (1, "c"),
-            "not tried yet, so it can be asked about"
-        );
-        reports.choose(Reporting::Never, NOW);
-        reports.add(crash("d", "fault"), NOW, NOW);
+        let undecided = reports.undecided().unwrap().id.clone();
+        assert_eq!((reports.waiting.len(), undecided.as_str()), (1, "c"), "not tried yet, so it can be asked about");
+        reports.choose(Reporting::Always, "");
+        assert!(reports.due(NOW + 2 * HOUR).is_empty(), "from before this choice");
+        reports.choose(Reporting::Never, "");
+        reports.add(crash("d", "fault"), NOW, Reporting::Always);
         assert!(reports.waiting.is_empty());
     }
 
     #[test]
-    fn always_is_a_yes_to_what_happens_from_then_on() {
+    fn what_was_chosen_when_it_crashed_decides_also_if_that_is_known_late() {
+        use Reporting::*;
         let mut reports = Reports::default();
-        reports.add(crash("a", "fault"), NOW, NOW);
-        reports.choose(Reporting::Always, NOW - HOUR); // The clock was put back in between
-        assert!(reports.due(NOW).is_empty());
-        reports.add(crash("b", "fault"), NOW + 1, NOW + 1);
-        assert_eq!(ids(reports.due(NOW + 1)), ["b"], "the same crash, but only one is agreed to");
-        assert_eq!(reports.undecided().unwrap().id, "a");
-        assert!(reports.approve("a", None));
-        assert_eq!(ids(reports.due(NOW + 1)), ["a", "b"]);
+        for (id, choice) in [("ask", Ask), ("never", Never), ("ask again", Ask), ("always", Always), ("and on", Always)] {
+            reports.begin(start(id, 0));
+            reports.choose(choice, id);
+        }
+        let choices = |reports: &mut Reports| {
+            let mut reports = reports.clone();
+            ["ask", "never", "ask again", "always", "and on", "unknown"].map(|id| reports.noted(id, 1).unwrap())
+        };
+        // "Never" also takes back what was there before
+        assert_eq!(choices(&mut reports), [Never, Never, Ask, Always, Always, Ask]);
+        reports.choose(Ask, "and on");
+        reports.choose(Always, "and on");
+        assert_eq!(choices(&mut reports), [Never, Never, Ask, Ask, Always, Ask], "the second yes is a new one");
 
-        // Chosen a second time: what was not sent under the first is from before
-        reports.add(crash("c", "abort"), NOW + 2, NOW + 2);
-        reports.choose(Reporting::Ask, NOW + 3);
-        reports.choose(Reporting::Always, NOW + 4);
-        assert!(reports.due(NOW + 2 * HOUR).is_empty());
-        assert_eq!(reports.undecided().unwrap().id, "c");
+        for (choice, waits, goes) in [(Never, 0, 0), (Ask, 1, 0), (Always, 1, 1)] {
+            let mut reports = Reports { reporting: Always, ..Default::default() };
+            reports.add(crash("a", "fault"), NOW, choice);
+            assert_eq!((reports.waiting.len(), reports.due(NOW).len()), (waits, goes));
+        }
+        // The same crash, but only one is agreed to
+        reports.add(crash("a", "fault"), NOW, Ask);
+        reports.add(crash("b", "fault"), NOW, Always);
+        assert_eq!(ids(reports.due(NOW)), ["b"]);
+        assert_eq!(reports.undecided().unwrap().id, "a");
+    }
+
+    #[test]
+    fn a_crash_is_known_once() {
+        let mut reports = Reports::default();
+        for i in 0..=STARTS_KEPT {
+            reports.begin(start(&i.to_string(), 0));
+        }
+        assert_eq!(reports.crashed(&|start| start.id == "0", 1), None, "too long ago");
+        assert!(reports.crashed(&|start| start.id == "1", 1).is_some());
+        assert_eq!(reports.noted("1", 1), None);
+        assert_eq!(reports.noted("from before", 1), Some(Reporting::Ask));
+        assert_eq!(reports.noted("from before", 1), None, "the note couldn't be removed");
     }
 
     #[test]
     fn only_two_starts_that_crashed_at_once_are_a_failing_app() {
-        let keeps_failing = |crashes: &[i64]| {
+        let keeps_failing = |crashes: [Option<i64>; 2]| {
             let mut reports = Reports::default();
-            let now = NOW * 1000;
-            for start in [now - 60_300, now - 300, now] {
-                reports.begin(start);
+            for (id, at) in [("a", 1000), ("b", 61_000), ("c", 62_000)] {
+                reports.begin(start(id, at));
             }
-            crashes.iter().for_each(|ago| reports.failed(now - ago));
+            for (id, at) in ["a", "b"].iter().zip(crashes) {
+                at.map(|at| reports.crashed(&|start| start.id == *id, at));
+            }
+            assert_eq!(reports.has_failed(), crashes != [None, None] && crashes != [Some(11_001), None]);
             reports.keeps_failing()
         };
-        assert!(keeps_failing(&[60_300, 100]));
-        assert!(!keeps_failing(&[]), "two quick looks");
-        assert!(!keeps_failing(&[100, 100]), "one crash, told twice");
-        assert!(!keeps_failing(&[50_299, 100]), "the first one ran for a while");
-        assert!(!keeps_failing(&[60_301, 100]), "the first one is from before");
+        assert!(keeps_failing([Some(11_000), Some(61_900)]));
+        assert!(!keeps_failing([None, None]), "two quick looks");
+        assert!(!keeps_failing([None, Some(61_900)]));
+        assert!(!keeps_failing([Some(11_001), Some(61_900)]), "the first one ran for a while");
+        assert!(!keeps_failing([Some(11_001), None]));
     }
 
     #[test]
-    fn one_crash_is_one_failed_start_however_often_it_is_told() {
+    fn metrickit_tells_of_the_start_before() {
+        use Reporting::*;
         let second = NOW * 1000;
-        let mut reports = Reports::default();
-        reports.begin(second - 1000);
-        reports.failed(second + 200); // Its mark
-        reports.begin(second + 700);
-        reports.begin(second + 1200);
-        reports.failed_about(NOW);
-        assert!(!reports.keeps_failing(), "the second start was a quick look");
-
+        let started = |starts: &[i64]| {
+            let mut reports = Reports { seen: second - 5000, ..Default::default() };
+            starts.iter().zip(["a", "b", "c"]).for_each(|(at, id)| {
+                reports.begin(start(id, second + at));
+            });
+            reports
+        };
+        let failed = |reports: &Reports| reports.starts.iter().map(Start::has_failed).collect::<Vec<_>>();
+        // The first one left its mark, and the second was a quick look within the same second
+        let mut reports = started(&[-1000, 700, 1200]);
+        reports.crashed(&|start| start.id == "a", second + 200);
+        reports.recorded(NOW, false, "c", second + 1300);
+        assert_eq!(failed(&reports), [true, false, false]);
         // Without a mark, and told at once in the next start
-        let mut reports = Reports::default();
-        reports.begin(second + 200);
-        reports.begin(second + 700);
-        reports.failed_about(NOW);
-        assert_eq!(reports.recent.iter().map(|start| start.failed_at.is_some()).collect::<Vec<_>>(), [true, false]);
-        reports.begin(second + 5000);
-        reports.failed_about(NOW + 4);
-        assert!(reports.keeps_failing(), "another crash is another failed start");
-    }
+        let mut reports = started(&[200, 700]);
+        reports.recorded(NOW, false, "b", second + 800);
+        assert_eq!(failed(&reports), [true, false]);
+        // A hang isn't the end
+        reports = started(&[200, 700]);
+        assert_eq!(reports.recorded(NOW, true, "b", second + 800), Some(Ask));
+        assert_eq!(failed(&reports), [false, false]);
 
-    #[test]
-    fn what_crashed_under_never_stays_unknown() {
-        let mut reports = Reports::default();
-        reports.choose(Reporting::Never, NOW);
-        reports.choose(Reporting::Ask, NOW + 10);
-        reports.add(crash("a", "fault"), NOW + 10, NOW + 20);
-        reports.add(crash("b", "fault"), NOW + 99, NOW + 20);
-        assert_eq!(reports.undecided(), None);
-        reports.add(crash("c", "fault"), NOW + 11, NOW + 20);
-        assert_eq!(reports.undecided().unwrap().id, "c");
+        // The choice of its start counts, not the one made just before MetricKit told
+        reports.choose(Always, "b");
+        assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Ask));
+        reports.choose(Never, "b");
+        reports.choose(Ask, "b");
+        assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Never));
+        // The clock was put back after the first one, so the second one looks like it
+        let mut reports = started(&[60_000, 0, 700]);
+        reports.starts[0].choice = Never;
+        assert_eq!(reports.recorded(NOW + 61, false, "c", second + 800), Some(Never));
+        assert_eq!(started(&[0, 700]).recorded(NOW - 60, false, "b", second + 800), None, "from before this installation");
     }
 
     #[test]
     fn a_try_that_was_cut_off_doesnt_count_but_not_for_ever() {
         let mut reports = Reports::default();
-        reports.add(crash("a", "fault"), NOW, NOW);
+        reports.add(crash("a", "fault"), NOW, Reporting::Ask);
         reports.approve("a", None);
         let tries = (0..10).filter(|_| !reports.due(NOW).is_empty()).count();
         assert_eq!(tries, 1 + usize::from(MOST_CUT_OFF));
@@ -427,7 +484,7 @@ mod tests {
     fn only_the_newest_three_and_for_thirty_days() {
         let mut reports = Reports::default();
         for (id, kind) in [("a", "fault"), ("b", "abort"), ("c", "hang"), ("d", "panic")] {
-            reports.add(crash(id, kind), NOW, NOW);
+            reports.add(crash(id, kind), NOW, Reporting::Ask);
             reports.approve(id, None);
         }
         assert_eq!(ids(reports.due(NOW + 28 * 24 * HOUR)), ["b", "c", "d"]);
@@ -437,18 +494,18 @@ mod tests {
 
     #[test]
     fn a_problem_without_a_yes_is_never_sent() {
-        let waiting = vec![Waiting { approved: false, at: NOW, message: crash("a", "problem") }];
+        let waiting = vec![Waiting { approved: false, is_agreed: true, at: NOW, message: crash("a", "problem") }];
         let mut reports = Reports { waiting, ..Default::default() };
         assert_eq!(reports.undecided(), None);
-        reports.choose(Reporting::Always, NOW - 1);
+        reports.choose(Reporting::Always, "");
         assert!(reports.due(NOW).is_empty());
     }
 
     #[test]
     fn only_the_first_answer_counts() {
         let mut reports = Reports::default();
-        reports.add(crash("a", "fault"), NOW, NOW);
-        reports.add(crash("b", "abort"), NOW, NOW);
+        reports.add(crash("a", "fault"), NOW, Reporting::Ask);
+        reports.add(crash("b", "abort"), NOW, Reporting::Ask);
         assert_eq!((reports.approve("a", None), reports.approve("a", Some("Too late"))), (true, false));
         reports.discard("b");
         assert!(!reports.approve("b", None));
@@ -456,21 +513,9 @@ mod tests {
     }
 
     #[test]
-    fn a_crash_counts_once_and_only_in_our_own_processes() {
-        let mut reports = Reports::default();
-        for i in 0..=STARTS_KEPT {
-            reports.started(format!("{i}-a"), format!("version {i}"));
-        }
-        assert_eq!(reports.crashed("0-a"), None, "too long ago");
-        assert_eq!(reports.crashed("1-b"), None, "the same number, but another process");
-        assert_eq!(reports.crashed("1-a").as_deref(), Some("version 1"));
-        assert_eq!(reports.crashed("1-a"), None);
-    }
-
-    #[test]
     fn a_stop_holds_until_the_report_is_too_old() {
         let mut reports = Reports::default();
-        reports.add(crash("a", "fault"), NOW, NOW);
+        reports.add(crash("a", "fault"), NOW, Reporting::Ask);
         reports.approve("a", None);
         reports.answered("a", NOW, &Answer::Stop);
         assert!(reports.due(NOW + 2 * HOUR).is_empty());
