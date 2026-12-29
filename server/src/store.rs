@@ -72,14 +72,17 @@ create table if not exists issues(
 create index if not exists issues_by_about on issues(about);
 create index if not exists issues_by_day on issues(opened);
 -- Those that lead to what they are about, in repositories that are still there. A report has one issue, and a problem one in each
--- repository. If the texts of two name the same, someone copied it, and nobody knows which of them it is
+-- repository. If the texts of two name the same, someone copied it, and nobody knows which of them it is. One that names what
+-- another app has is a copy for certain
 create view if not exists known_issues as
     select name as repository, repository as repository_id, number, app, about, opened, body, written, closed, settled
     from issues join repositories on id = repository
     where about is not null and (certain or not exists(
-        select 1 from issues as other where other.about = issues.about
+        select 1 from issues as other where other.about = issues.about and other.app = issues.app
         and (other.repository <> issues.repository and issues.about like 'written %'
-            or other.repository = issues.repository and other.number <> issues.number)));
+            or other.repository = issues.repository and other.number <> issues.number))
+        and not exists(select 1 from problems where problems.id = about and problems.app <> issues.app)
+        and not exists(select 1 from reports where about like 'written %' and mark = substr(about, 9) and reports.app <> issues.app));
 ";
 
 /// Goes up with each change of tables that a database may have already
@@ -153,8 +156,9 @@ impl Store {
     fn ready(db: Connection) -> Result<Store> {
         // With a write-ahead log, "normal" can lose the last moment in a power cut but never harms the file
         db.execute_batch("pragma journal_mode = wal; pragma synchronous = normal;")?;
-        // Overwrites what is deleted, as people were promised that it is gone
-        db.execute_batch("pragma secure_delete = on;")?;
+        // Overwrites what is deleted, as people were promised that it is gone. The log is used again from its start, and the limit
+        // cuts off what is left behind that
+        db.execute_batch("pragma secure_delete = on; pragma journal_size_limit = 0;")?;
         let version: i64 = db.query_row("pragma user_version", [], |row| row.get(0))?;
         if version > VERSION {
             let why = "say-so.db was made by a newer version of this server".into();
@@ -174,9 +178,6 @@ impl Store {
         }
         tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
-        if is_old {
-            db.execute_batch("pragma wal_checkpoint(truncate)")?; // The log is twice as large as the database by now
-        }
         db.set_prepared_statement_cache_capacity(64); // Usually 16, and there are more statements than that below
         let report_bytes = report_bytes(&db)?;
         Ok(Store { db, report_bytes })
@@ -424,10 +425,16 @@ mod tests {
         let store = Store::open(&file).unwrap();
         assert_eq!(tables(&store), tables(&Store::in_memory()), "as in a new one");
 
-        store.db.execute("update reports set body = 'I am Jane' where id = 'b'", []).unwrap();
+        store
+            .db
+            .execute("update reports set body = replace(hex(zeroblob(200000)), '00', 'I am Jane') where id = 'b'", [])
+            .unwrap();
         store.db.execute("delete from reports where id = 'b'", []).unwrap();
-        store.db.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(())).unwrap();
+        store.db.query_row("pragma wal_checkpoint", [], |_| Ok(())).unwrap(); // As it happens by itself every 1,000 pages
+        store.db.execute("insert into apps values('another')", []).unwrap();
         assert!(!has_jane(), "deleted means overwritten");
+        let log = std::fs::read(folder.path().join("say-so.db-wal")).unwrap();
+        assert!(!log.windows(9).any(|part| part == b"I am Jane"), "also in the log");
         store.db.pragma_update(None, "user_version", VERSION + 1).unwrap();
         drop(store);
         assert!(Store::open(&file).is_err(), "of a newer version");

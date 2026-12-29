@@ -999,6 +999,51 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_names_what_another_app_has_leads_nowhere() {
+        for (theirs_at, readable) in [("me/other", true), ("me/other", false), ("me/example", false)] {
+            let mut trial = Trial::new();
+            trial.bridge.settings.issues.push(("other".into(), theirs_at.into()));
+            trial.report("example::crash", "1.4.0");
+            trial.write("2026-12-27", "one");
+            trial.app = "other";
+            trial.report("other::crash", "1.4.0");
+            let second = trial.write("2026-12-27", "two");
+            trial.round(NOW).unwrap();
+            // Our own app's name, but what the other app's issue is about
+            {
+                let mut there = trial.there.lock().unwrap();
+                for (from, to) in [(2, 0), (3, 1)] {
+                    let line = there.issues[from]["body"].as_str().unwrap().replace("<!-- say-so other ", "<!-- say-so example ");
+                    assert!(line.contains("<!-- say-so example "));
+                    there.issues[to]["body"] = line.into();
+                    if !readable {
+                        there.issues[from]["in"] = "unreadable".into();
+                    }
+                }
+            }
+            trial.receiver.store().db.execute("delete from issues", []).unwrap();
+            let settings = trial.bridge.settings.issues.clone();
+            trial.restart();
+            trial.bridge.settings.issues = settings;
+            trial.round(NOW).unwrap();
+            assert_eq!((trial.find(1), trial.find(2)), (None, None));
+            // The other app's own are not in doubt because of that, and where they are gone it gets new ones
+            let store = trial.receiver.store();
+            let theirs = |about: &str| {
+                let sql = "select count(*) from known_issues where repository = ?2 and app = 'other' and about like ?1";
+                store.db.query_row(sql, [about, theirs_at], |row| row.get::<_, i64>(0)).unwrap()
+            };
+            let written: String =
+                store.db.query_row("select mark from reports where id = ?", [second], |row| row.get(0)).unwrap();
+            assert_eq!(
+                (theirs("written %"), theirs(&format!("written {written}")), theirs("%")),
+                (1, 1, 2),
+                "{theirs_at} {readable}"
+            );
+        }
+    }
+
+    #[test]
     fn a_repository_has_one_name_in_any_spelling() {
         let mut trial = Trial::new();
         trial.write("2026-12-27", "Hi");

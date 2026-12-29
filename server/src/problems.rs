@@ -172,7 +172,7 @@ impl Store {
     pub fn without_issue(&self, app: &str, repository: i64) -> Result<Option<Known>> {
         let sql = format!(
             "select {} from problems where app = ?1 and named
-             and not exists(select 1 from issues where repository = ?2 and about = problems.id) order by n desc, id limit 1",
+             and not exists(select 1 from issues where repository = ?2 and about = problems.id and issues.app = problems.app) order by n desc, id limit 1",
             Known::COLUMNS
         );
         self.db.prepare_cached(&sql)?.query_row(params![app, repository], Known::from).optional()
@@ -183,7 +183,7 @@ impl Store {
         self.db
             .prepare_cached(
                 "select mark, version, body ->> 'system', day from reports where kind = 'problem' and app = ? and day < ?
-                 and not exists(select 1 from issues where about = 'written ' || mark) order by day, row limit 1",
+                 and not exists(select 1 from issues where about = 'written ' || mark and issues.app = reports.app) order by day, row limit 1",
             )?
             .query_row([app, today], |row| {
                 Ok(Written { mark: row.get(0)?, version: row.get(1)?, system: row.get(2)?, day: row.get(3)? })
