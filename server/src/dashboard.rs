@@ -106,6 +106,10 @@ async fn add_symbols(
 
 /// For someone who tells us the number of their report. GlitchTip has its own copy: deploy/forget.sh does both.
 async fn forget(State(private): State<Private>, Path(id): Path<String>) -> Response {
+    // Deleted from GlitchTip by these too, where any other text would stop it
+    if id.len() != 32 || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let forgotten = tokio::task::spawn_blocking(move || private.receiver.forget(&id));
     match forgotten.await.expect("deleting doesn't panic") {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),

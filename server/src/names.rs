@@ -62,11 +62,13 @@ pub struct Problem {
 pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
     let mapping = symbols.mapping(&report.app, &report.version, &report.build);
     let mut programs: HashMap<usize, Option<Table>> = HashMap::new();
-    let mut left = MOST_NAMES;
-    let errors = report.errors.iter().flatten().map(|error| {
+    let mut all: Vec<Named> = vec![];
+    for error in report.errors.iter().flatten() {
         let kind = mapping.as_ref().and_then(|names| names.class(&error.kind)).unwrap_or_else(|| error.kind.clone());
-        let mut named = Named { kind, stack: vec![] };
-        left = left.saturating_sub(size(&named));
+        all.push(Named { kind, stack: vec![] });
+    }
+    let mut left = MOST_NAMES.saturating_sub(size(&all));
+    for (error, named) in report.errors.iter().flatten().zip(&mut all) {
         for (i, place) in error.stack.iter().enumerate() {
             if left == 0 {
                 break;
@@ -107,9 +109,8 @@ pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
         if report.source == "panic-hook" {
             pass_over_hook(&mut named.stack);
         }
-        named
-    });
-    errors.collect()
+    }
+    all
 }
 
 /// With the comma after it
@@ -239,6 +240,7 @@ pub fn line(spot: &Spot) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messages::Mistake;
     use serde_json::{Value, json};
     use std::path::Path;
 
@@ -372,14 +374,17 @@ mod tests {
         let mapping = folder.path().join("mapping.txt");
         std::fs::write(&mapping, format!("example.Long -> a.b:\n{merged}")).unwrap();
         symbols.add(&mapping, "example", "1.4.0", "412").unwrap();
-        let named = look_up(&symbols, &report("kotlin", "exception", json!(vec![json!({ "name": "a.b.c", "line": 1 }); 128])));
-        let len = serde_json::to_string(&named).unwrap().len();
-        assert!((MOST_NAMES - 5000..=MOST_NAMES).contains(&len), "{len}");
-        // Each of these becomes six
-        let name = "\u{1}".repeat(200);
-        let named = look_up(&symbols, &report("kotlin", "exception", json!(vec![json!({ "name": name }); 128])));
-        let len = serde_json::to_string(&named).unwrap().len();
-        assert!((MOST_NAMES - 5000..=MOST_NAMES).contains(&len), "{len}");
+        let becomes_six = "\u{1}".repeat(200); // As JSON writes it
+        for (place, kind) in [(json!({ "name": "a.b.c", "line": 1 }), "a"), (json!({ "name": becomes_six }), &becomes_six)] {
+            let mut four = report("kotlin", "exception", json!([]));
+            let one = || report("kotlin", "exception", json!(vec![place.clone(); 128])).errors.unwrap().remove(0);
+            four.errors = Some([one(), one(), one(), one()].map(|error| Mistake { kind: kind.into(), ..error }).into());
+            let named = look_up(&symbols, &four);
+            let len = serde_json::to_string(&named).unwrap().len();
+            // What stays free is less than one more function, and 3 for each that there are
+            assert!((MOST_NAMES - 5000..=MOST_NAMES).contains(&len), "{len}");
+            assert_eq!(named.len(), 4);
+        }
     }
 
     #[test]

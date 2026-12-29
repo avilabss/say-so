@@ -34,6 +34,8 @@ pub struct Bridge {
     /// When a repository was last read whole, so that only what changed since has to be read. Not kept over a restart, which so
     /// reads everything once more
     read: HashMap<String, i64>,
+    /// Repositories that may have issues of ours which we don't know. Until they are read, their apps get no new ones anywhere
+    unsure: BTreeSet<String>,
     /// GitHub asked to be left alone until then
     not_before: i64,
 }
@@ -101,7 +103,8 @@ impl Bridge {
             _ => return Err(wrong(&"not RSA")),
         };
         let key = key.map_err(|error| wrong(&error))?;
-        Ok(Bridge { agent, settings, key, pause: PAUSE, author: None, read: HashMap::new(), not_before: 0 })
+        let unsure = repositories(&settings);
+        Ok(Bridge { agent, settings, key, pause: PAUSE, author: None, read: HashMap::new(), unsure, not_before: 0 })
     }
 
     /// Everything once. Says what didn't work.
@@ -110,19 +113,17 @@ impl Bridge {
         if seconds < self.not_before {
             return Err(format!("GitHub asked for a pause of {} more seconds", self.not_before - seconds));
         }
-        let repositories: BTreeSet<String> =
-            self.settings.issues.iter().map(|(_, repository)| repository.clone()).chain(self.settings.written.clone()).collect();
         let mut troubles = vec![];
         let mut changes = MOST_CHANGES_A_ROUND;
-        // All are read before anything is written, as an app's ten new issues a day are for all its repositories together. One that
-        // can't be read may hold some of today, unless it isn't there or was read before
-        let (mut tokens, mut unread) = (vec![], BTreeSet::new());
-        for repository in &repositories {
+        // All are read before anything is written, as an app's ten new issues a day are for all its repositories together
+        let mut tokens = vec![];
+        let all = repositories(&self.settings);
+        for repository in &all {
             match self.catch_up(receiver, repository, now) {
                 Ok(token) => tokens.push((repository, token)),
                 Err(trouble) => {
-                    if !matches!(trouble, Trouble::Gone) && !self.read.contains_key(repository) {
-                        unread.insert(repository.clone());
+                    if matches!(trouble, Trouble::Gone) {
+                        self.unsure.remove(repository);
                     }
                     if self.note(trouble, repository, &mut troubles) {
                         return Err(troubles.join("; "));
@@ -131,10 +132,11 @@ impl Bridge {
             }
         }
         for (repository, token) in tokens {
-            if let Err(trouble) = self.tell(receiver, repository, token, now, &unread, &mut changes)
-                && self.note(trouble, repository, &mut troubles)
-            {
-                break;
+            if let Err(trouble) = self.tell(receiver, repository, token, now, &mut changes) {
+                self.unsure.insert(repository.clone()); // An issue may be there although no answer came
+                if self.note(trouble, repository, &mut troubles) {
+                    break;
+                }
             }
         }
         if troubles.is_empty() { Ok(()) } else { Err(troubles.join("; ")) }
@@ -174,6 +176,7 @@ impl Bridge {
         self.read_issues(receiver, repository, &token.token, &author, since, now.unix_timestamp())?;
         // A minute less, as their clock and ours can differ
         self.read.insert(repository.into(), now.unix_timestamp() - 60);
+        self.unsure.remove(repository);
         Ok(token.token)
     }
 
@@ -184,11 +187,10 @@ impl Bridge {
         repository: &str,
         token: String,
         now: OffsetDateTime,
-        unread: &BTreeSet<String>,
         changes: &mut usize,
     ) -> Result<(), Trouble> {
         let today = now.date().format(DAY)?;
-        let mut visit = Visit { bridge: self, receiver, repository, token, now: now.unix_timestamp(), today, unread, changes };
+        let mut visit = Visit { bridge: self, receiver, repository, token, now: now.unix_timestamp(), today, changes };
         for (app, _) in self.settings.issues.iter().filter(|(_, known)| known == repository) {
             visit.write_changes(app)?;
             visit.open_new(app)?;
@@ -271,6 +273,10 @@ impl Bridge {
     }
 }
 
+fn repositories(settings: &GitHub) -> BTreeSet<String> {
+    settings.issues.iter().map(|(_, repository)| repository.clone()).chain(settings.written.clone()).collect()
+}
+
 /// One repository in one round
 struct Visit<'a> {
     bridge: &'a Bridge,
@@ -279,8 +285,6 @@ struct Visit<'a> {
     token: String,
     now: i64,
     today: String,
-    /// Nobody knows how many issues were opened there today
-    unread: &'a BTreeSet<String>,
     /// So many are left in this round
     changes: &'a mut usize,
 }
@@ -351,7 +355,7 @@ impl Visit<'_> {
         let settings = &self.bridge.settings;
         let written = settings.written.iter();
         let mut all = settings.issues.iter().filter(|(known, _)| known == app).map(|(_, repository)| repository).chain(written);
-        if all.any(|repository| self.unread.contains(repository)) {
+        if all.any(|repository| self.bridge.unsure.contains(repository)) {
             return Ok(0);
         }
         let opened = self.receiver.store().opened(app, &self.today)?;
@@ -451,6 +455,8 @@ mod tests {
         is_private: bool,
         /// The repository with this name
         is_broken: Option<&'static str>,
+        /// Opens the next issue, but the answer gets lost
+        loses_answer: bool,
         writes: usize,
         /// Answers this once instead
         refuses: Option<(StatusCode, &'static str)>,
@@ -505,6 +511,9 @@ mod tests {
                             "created_at": "2026-12-28T10:00:00Z" });
                 issue.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
                 there.issues.push(issue.clone());
+                if std::mem::take(&mut there.loses_answer) {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
                 (StatusCode::CREATED, Json(issue)).into_response()
             }
             ("PATCH", ["repos", _, _, "issues", number]) => {
@@ -709,6 +718,15 @@ mod tests {
         trial.there.lock().unwrap().is_broken = None;
         trial.round(NOW).unwrap();
         assert_eq!(trial.writes(), 0, "there are ten already");
+
+        // The next day, one is opened but nobody hears of it
+        trial.receiver.store().db.execute("delete from issues where repository = 'me/private'", []).unwrap();
+        trial.there.lock().unwrap().issues.clear();
+        trial.there.lock().unwrap().loses_answer = true;
+        assert!(trial.round(NOW).unwrap_err().contains("me/example"));
+        assert_eq!(trial.writes(), 1, "none in the other repository until it is found");
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.writes(), 9);
     }
 
     #[test]

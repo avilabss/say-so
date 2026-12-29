@@ -9,9 +9,11 @@ file=/backups/$(date -u +%F).tar.age
 sqlite3 /data/say-so.db ".timeout 30000" ".backup $work/say-so.db"
 # What someone wanted deleted while it was still on its way to GlitchTip: forget.sh only waits for a moment. Failing at this is no
 # reason to have no backup
-deleted=$(sqlite3 /data/say-so.db ".timeout 30000" "select group_concat(quote(id)) from deleted where id not glob '*[^0-9a-f]*'")
+deleted=$(sqlite3 /data/say-so.db ".timeout 30000" "select id from deleted")
 if [ -n "$deleted" ]; then
-    psql -v ON_ERROR_STOP=1 -c "delete from issue_events_issueevent where event_id in ($deleted)" \
+    # By its input, as a command has room for a few thousand only
+    printf '%s\n' 'create temp table deleted(id uuid);' 'copy deleted from stdin;' "$deleted" '\.' \
+        'delete from issue_events_issueevent where event_id in (select id from deleted);' | psql -q -v ON_ERROR_STOP=1 \
         || echo "GlitchTip may still have reports that were to be deleted" >&2
 fi
 pg_dump --format=custom postgres > "$work/glitchtip.dump"
