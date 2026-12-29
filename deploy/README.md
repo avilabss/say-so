@@ -43,12 +43,22 @@ docker save say-so-server say-so-backup | gzip > images.tar.gz
 
 ## Updating
 
+It may change the database, which needs free space of three times its size for a moment. `docker compose exec backup du -h /data/say-so.db` and
+`df -h` tell. Then:
+
 ```sh
-docker compose exec backup backup      # in place of today's backup
-git pull && docker compose up -d --build
+git pull && docker compose build &&
+    docker compose stop caddy &&
+    docker compose run --rm --no-deps backup sh -c 'backup && cp "/backups/$(date -u +%F).tar.age" /backups/before-update.tar.age' &&
+    docker compose up -d
 ```
 
-Say So changes its database at the first start, if the new version needs that. The way back is the backup from before.
+It stops at the first step that fails, and `docker compose start caddy` then goes on with the old version. Nothing comes in after `stop caddy`, so the
+backup has everything: apps keep their reports and send them later.
+
+Once the dashboard opens again, make a backup of the new version with `docker compose exec backup backup`. Before you turn on [GitHub](#github),
+this one has to be there: an older one may not know which report an issue is about. To go back, [restore](#backups) `before-update.tar.age` with
+the old version. It is deleted after a week like the others.
 
 ## With each release of an app
 
@@ -127,7 +137,8 @@ public issue, which stays.
 
 The issues are read again, and those from after the backup are known by their hidden line. Where someone took it out, another issue is opened. Where
 someone copied it into a second issue, the dashboard finds the report by neither number, and neither is updated any more. If two were exchanged,
-it shows the wrong one. For a report that came after the backup, it has nothing to show.
+it shows the wrong one. For a report that came after the backup, it has nothing to show. Issues in a repository that an
+app used before aren't read again, so the dashboard doesn't know them any more.
 
 ## When someone wants their report deleted
 

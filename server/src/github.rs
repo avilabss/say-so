@@ -245,8 +245,11 @@ impl Bridge {
                 }
                 let body = issue.body.as_deref().unwrap_or_default();
                 let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
+                // Only where that app's issues are opened now. A line that was copied here from another repository would look like the
+                // only one while that can't be read
+                let is_here = |app: &str| self.settings.issues.iter().any(|(known, name)| known == app && name == at.name);
                 found.push(Found {
-                    about: marked(body).map(|(app, about)| (app.into(), about.into())),
+                    about: marked(body).filter(|(app, _)| is_here(app)).map(|(app, about)| (app.into(), about.into())),
                     number: issue.number,
                     body: body.into(),
                     day: day(&issue.created_at)?,
@@ -972,6 +975,27 @@ mod tests {
         assert_eq!(trial.find(1), None);
         trial.round(NOW).unwrap();
         assert_eq!((trial.find(1), trial.find(101)), (None, None));
+    }
+
+    #[test]
+    fn a_line_from_another_repository_leads_nowhere() {
+        let mut trial = Trial::new();
+        trial.bridge.settings.issues.push(("other".into(), "me/other".into()));
+        trial.write("2026-12-27", "one");
+        trial.app = "other";
+        trial.write("2026-12-27", "two");
+        trial.round(NOW).unwrap();
+        {
+            let mut there = trial.there.lock().unwrap();
+            there.issues[0]["body"] = there.issues[1]["body"].clone();
+            there.issues[1]["in"] = "unreadable".into();
+        }
+        trial.receiver.store().db.execute("delete from issues", []).unwrap();
+        let settings = trial.bridge.settings.issues.clone();
+        trial.restart();
+        trial.bridge.settings.issues = settings;
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.find(1), None);
     }
 
     #[test]

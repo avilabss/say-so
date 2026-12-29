@@ -5,8 +5,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 file=/backups/$(date -u +%F).tar.age
 
-# Waits up to 30 seconds while Say So writes, which takes it milliseconds
-sqlite3 /data/say-so.db ".timeout 30000" ".backup $work/say-so.db"
+# Waits up to 30 seconds while Say So writes, which takes it milliseconds. Not `.backup`, which also copies what is left of deleted
+# reports in unused parts of the file
+sqlite3 /data/say-so.db ".timeout 30000" "vacuum into '$work/say-so.db'"
 # What someone wanted deleted while it was still on its way to GlitchTip: forget.sh only waits for a moment. Failing at this is no
 # reason to have no backup
 deleted=$(sqlite3 /data/say-so.db ".timeout 30000" "select id from deleted")

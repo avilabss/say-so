@@ -1,6 +1,6 @@
 //! Everything that is kept: sums of the counts, and reports until they are 90 days old. No message of a count is ever stored.
 use crate::messages::{Count, First, Report};
-use rusqlite::{Connection, OptionalExtension, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, ffi, params};
 use std::path::Path;
 
 /// Long enough to see whether a new version solved a problem. GlitchTip has the same in compose.yml, and backups keep them for longer
@@ -84,7 +84,8 @@ create view if not exists known_issues as
 
 /// Goes up with each change of tables that a database may have already
 const VERSION: i64 = 1;
-/// From 0, before the tables are made. Nothing of the issues is lost, as they are read from GitHub again
+/// From 0, before the tables are made. The issues about problems are read from GitHub again. Those about what people wrote were in a
+/// private repository then, which isn't read any more
 const BEFORE_1: &str = "
 alter table reports rename to old_reports;
 drop index reports_by_day; drop index reports_by_problem; drop index reports_waiting; drop index reports_to_pass_on;
@@ -152,9 +153,18 @@ impl Store {
     fn ready(db: Connection) -> Result<Store> {
         // With a write-ahead log, "normal" can lose the last moment in a power cut but never harms the file
         db.execute_batch("pragma journal_mode = wal; pragma synchronous = normal;")?;
+        // Overwrites what is deleted, as people were promised that it is gone
+        db.execute_batch("pragma secure_delete = on;")?;
+        let version: i64 = db.query_row("pragma user_version", [], |row| row.get(0))?;
+        if version > VERSION {
+            let why = "say-so.db was made by a newer version of this server".into();
+            return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), Some(why)));
+        }
+        let is_old = version == 0 && db.table_exists(None, "reports")?; // A new one says 0 too
+        if is_old {
+            db.execute_batch("vacuum")?; // Version 0 didn't overwrite
+        }
         let tx = db.unchecked_transaction()?;
-        let version: i64 = tx.query_row("pragma user_version", [], |row| row.get(0))?;
-        let is_old = version == 0 && tx.table_exists(None, "reports")?; // A new one says 0 too
         if is_old {
             tx.execute_batch(BEFORE_1)?;
         }
@@ -164,6 +174,9 @@ impl Store {
         }
         tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
+        if is_old {
+            db.execute_batch("pragma wal_checkpoint(truncate)")?; // The log is twice as large as the database by now
+        }
         db.set_prepared_statement_cache_capacity(64); // Usually 16, and there are more statements than that below
         let report_bytes = report_bytes(&db)?;
         Ok(Store { db, report_bytes })
@@ -376,7 +389,10 @@ mod tests {
                  repository text, about text, app text not null, number integer not null, opened text not null, body text not null,
                  written integer not null, closed integer, settled integer not null, primary key(repository, about)) without rowid;
              insert into reports values(3, 'a', '2026-12-28', 'example', '1', 'fault', '{}', '[]', 'p', 1);
-             insert into reports values(7, 'b', '2026-12-29', 'example', '1', 'problem', '{}', null, null, 0);",
+             insert into reports values(7, 'b', '2026-12-29', 'example', '1', 'problem', '{}', null, null, 0);
+             insert into reports values(8, 'c', '2026-12-29', 'example', '1', 'problem',
+                 replace(hex(zeroblob(200000)), '00', 'I am Jane'), null, null, 0); -- more pages than the new tables use again
+             delete from reports where id = 'c';",
         )
         .unwrap();
         drop(old);
@@ -390,7 +406,10 @@ mod tests {
                 all.query_map([], |row| (0..11).map(|i| row.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>>>());
             all.unwrap().collect::<Result<Vec<_>>>().unwrap()
         };
+        let has_jane = || std::fs::read(&file).unwrap().windows(9).any(|part| part == b"I am Jane");
+        assert!(has_jane(), "deleted, but still in the file");
         let reports = read();
+        assert!(!has_jane());
         let text = |text: &str| rusqlite::types::Value::from(text.to_owned());
         assert_eq!(reports.len(), 2);
         assert_eq!(reports[0][..2], [3.into(), text("a")]);
@@ -402,6 +421,15 @@ mod tests {
             let all = all.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
             all.collect::<Result<Vec<(String, Option<String>)>>>().unwrap()
         };
-        assert_eq!(tables(&Store::open(&file).unwrap()), tables(&Store::in_memory()), "as in a new one");
+        let store = Store::open(&file).unwrap();
+        assert_eq!(tables(&store), tables(&Store::in_memory()), "as in a new one");
+
+        store.db.execute("update reports set body = 'I am Jane' where id = 'b'", []).unwrap();
+        store.db.execute("delete from reports where id = 'b'", []).unwrap();
+        store.db.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(())).unwrap();
+        assert!(!has_jane(), "deleted means overwritten");
+        store.db.pragma_update(None, "user_version", VERSION + 1).unwrap();
+        drop(store);
+        assert!(Store::open(&file).is_err(), "of a newer version");
     }
 }
