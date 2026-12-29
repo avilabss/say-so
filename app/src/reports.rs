@@ -109,7 +109,8 @@ impl Reports {
     /// The app starts. Tells how many starts right before this one were short.
     pub fn begin(&mut self, start: Start) -> u8 {
         if self.seen > start.at {
-            // The clock was put back, perhaps before the last crash. Its start tells whether that is known
+            // The clock was put back, perhaps before the last crash. Its start tells whether that is known. If it is as late again by
+            // now, this can't be seen, and that crash is lost
             self.seen = start.at - i64::from(DAYS_KEPT) * 24 * HOUR * 1000;
         }
         self.starts.push(Start { choice: self.reporting, least: self.reporting, ..start });
@@ -144,34 +145,26 @@ impl Reports {
 
     /// What the person had chosen when the app crashed or hung in this second, for MetricKit, which doesn't say in which start.
     /// `this` is the start that hears of it, so not that one. None if it is from before this installation.
+    ///
+    /// Only our mark is certain. By the time alone it could be another start, if the clock was put back in between. Then a "Never" in any
+    /// of them counts, and an "Always" isn't enough to send it without a question.
     #[cfg(any(target_vendor = "apple", test))]
-    pub fn recorded(&mut self, second: i64, is_hang: bool, this: &str, now: i64) -> Option<Reporting> {
+    pub fn recorded(&mut self, second: i64, is_hang: bool, this: &str) -> Option<Reporting> {
+        // The record is made after the mark, so its second can be the next one
+        let is_marked = |start: &&&mut Start| start.crashed_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
+        let mut others: Vec<_> = self.starts.iter_mut().rev().filter(|start| start.id != this).collect();
+        if !is_hang && let Some(start) = others.iter().find(is_marked) {
+            return Some(start.choice);
+        }
+        let least = others.iter().map(|start| start.least).fold(Reporting::Ask, Reporting::least);
         let latest = second * 1000 + 999; // A start is before its crash
-        let are_in_order = self.starts.is_sorted_by_key(|start| start.at);
-        let others = self.starts.iter_mut().rev().filter(|start| start.id != this);
-        if second * 1000 > now || !are_in_order {
-            // The clock was put back since, so no time tells which start it was
-            return others.map(|start| start.least).reduce(Reporting::least);
+        match others.iter_mut().find(|start| start.at <= latest) {
+            // Where there was no stack left to mark it on
+            Some(start) if !is_hang => _ = start.crashed_at.get_or_insert(latest),
+            None if latest < self.seen => return None,
+            _ => {}
         }
-        // The app may have started again within that second, and one crash isn't two failed starts. The record is made after our
-        // mark, so its second can be the next one
-        let is_marked = |start: &Start| start.crashed_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
-        let mut found = None;
-        for start in others {
-            let is_marked = is_marked(start);
-            if is_marked || found.is_none() && start.at <= latest {
-                found = Some(start);
-            }
-            if is_marked {
-                break;
-            }
-        }
-        let Some(start) = found else { return (latest >= self.seen).then_some(Reporting::Ask) };
-        if is_hang {
-            return Some(start.least);
-        }
-        start.crashed_at.get_or_insert(latest); // Where there was no stack left to mark it on
-        Some(start.choice)
+        Some(least)
     }
 
     /// Whether the two starts before this one crashed, and there may be something to do about it.
@@ -450,7 +443,6 @@ mod tests {
 
     #[test]
     fn metrickit_tells_of_the_start_before() {
-        use Reporting::*;
         let second = NOW * 1000;
         let started = |starts: &[i64]| {
             let mut reports = Reports { seen: second - 5000, ..Default::default() };
@@ -463,36 +455,41 @@ mod tests {
         // The first one left its mark, and the second was a quick look within the same second
         let mut reports = started(&[-1000, 700, 1200]);
         reports.crashed(&|start| start.id == "a", second + 200);
-        reports.recorded(NOW, false, "c", second + 1300);
+        reports.recorded(NOW, false, "c");
         assert_eq!(failed(&reports), [true, false, false]);
         // Without a mark, and told at once in the next start
         let mut reports = started(&[200, 700]);
-        reports.recorded(NOW, false, "b", second + 800);
+        reports.recorded(NOW, false, "b");
         assert_eq!(failed(&reports), [true, false]);
         // A hang isn't the end
-        reports = started(&[200, 700]);
-        assert_eq!(reports.recorded(NOW, true, "b", second + 800), Some(Ask));
+        let mut reports = started(&[200, 700]);
+        assert_eq!(reports.recorded(NOW, true, "b"), Some(Reporting::Ask));
         assert_eq!(failed(&reports), [false, false]);
+        assert_eq!(reports.recorded(NOW - 60, false, "b"), None, "from before this installation");
+    }
 
-        // It may have been before a change in the same start
-        reports.choose(Never, "a");
-        reports.choose(Always, "a");
-        assert_eq!(reports.recorded(NOW, true, "b", second + 800), Some(Never));
-        assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Always));
-        reports = started(&[200, 700]);
+    #[test]
+    fn metrickit_alone_is_no_proof_of_a_yes() {
+        use Reporting::*;
+        let mut reports = Reports { reporting: Always, ..Default::default() };
+        reports.begin(start("a", NOW * 1000));
+        reports.begin(start("b", NOW * 1000 + 5000));
+        assert_eq!(reports.recorded(NOW, false, "b"), Some(Ask));
+        assert_eq!(reports.recorded(NOW - 9999, false, "b"), Some(Ask), "perhaps of an earlier installation");
+        let mut marked = Reports { reporting: Always, ..Default::default() };
+        marked.begin(start("a", NOW * 1000));
+        marked.crashed(&|start| start.id == "a", NOW * 1000 + 900);
+        marked.begin(start("b", NOW * 1000 + 5000));
+        assert_eq!(marked.recorded(NOW + 1, false, "b"), Some(Always));
+        assert_eq!(marked.recorded(NOW + 1, true, "b"), Some(Ask), "it may have hung before the person chose");
 
-        // The choice of its start counts, not the one made just before MetricKit told
+        // The first one crashes under "Never", without a mark. Then the clock is put back, but the starts are still in order
+        let mut reports = Reports { reporting: Never, ..Default::default() };
+        reports.begin(start("a", 900_000));
+        reports.begin(start("b", 1_000_000));
         reports.choose(Always, "b");
-        assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Ask));
-        reports.choose(Never, "b");
-        reports.choose(Ask, "b");
-        assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Never));
-        // The clock was put back after the first one, so the second one looks like it
-        let mut reports = started(&[60_000, 0, 700]);
-        reports.starts[0].least = Never;
-        assert_eq!(reports.recorded(NOW + 61, false, "c", second + 800), Some(Never));
-        assert_eq!(reports.recorded(NOW + 61, false, "c", second + 99_000), Some(Never), "also once it is that late again");
-        assert_eq!(started(&[0, 700]).recorded(NOW - 60, false, "b", second + 800), None, "from before this installation");
+        reports.begin(start("c", 1_030_000));
+        assert_eq!(reports.recorded(1061, false, "c"), Some(Never));
     }
 
     #[test]

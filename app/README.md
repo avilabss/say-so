@@ -83,8 +83,7 @@ signals by itself has to be started later.
 
 Builds with the same bundle ID share the folder, and so the answers. Give test builds one of their own with `folder:`, or a yes given
 there counts for the real one too. The same goes for Android and its application ID. On Android each folder also has its own crashes.
-MetricKit doesn't tell whose a crash was, so on Apple's systems either build may ask about, or after "Always" send, the other's. Only a bundle ID of its own
-prevents that.
+MetricKit doesn't tell whose a crash was, so on Apple's systems either build may ask about the other's. Only a bundle ID of its own prevents that.
 
 The App Store wants a privacy manifest. [The example's](example/apple/Example/PrivacyInfo.xcprivacy) has all that Say So needs.
 

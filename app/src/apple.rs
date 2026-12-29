@@ -1,6 +1,6 @@
 //! What MetricKit tells of on iPhone, iPad and Mac. It does so on its own thread and whenever it likes, mostly right after the start.
 use crate::messages::{Crash, Mistake, Place, kind_of, version};
-use crate::{Origin, SaySo, aside, now_exactly};
+use crate::{Origin, SaySo, aside};
 use std::ffi::{CStr, CString, c_void};
 use std::fs;
 use std::mem::zeroed;
@@ -55,7 +55,7 @@ impl SaySo {
         let message = self.message(origin, recorded.at, crash);
         let _ = self.reports.change(|reports| {
             let is_hang = message.kind == "hang";
-            if let Some(choice) = reports.recorded(recorded.at, is_hang, &self.this, now_exactly()) {
+            if let Some(choice) = reports.recorded(recorded.at, is_hang, &self.this) {
                 reports.add(message, recorded.at * 1000, choice);
             }
         });
