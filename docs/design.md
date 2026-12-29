@@ -250,8 +250,8 @@ start nobody knows the app yet. It is a card that blocks nothing; closing it is 
 > ☐ Always send reports from now on
 > [ Don't send ]  [ Send ]
 
-Settings offer *Ask*, *Always* and *Never*. After sending, the report's number is shown for anyone who wants it deleted later. "Report a
-problem" uses the same sheet and adds: "We can't reply, because we don't know who you are."
+Settings offer *Ask*, *Always* and *Never*. After sending, the report's number is shown, with the address to write to for anyone who wants it
+deleted later. "Report a problem" uses the same sheet and adds: "We can't reply, because we don't know who you are."
 
 "Only we read it" is about the words, and holds with public [issues](#github): they never have any of them.
 

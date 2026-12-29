@@ -81,7 +81,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn send(say_so: &Arc<SaySo>, report: &Report, note: Option<String>) -> io::Result<()> {
     loop {
         match say_so.clone().submit_report(&report.id, note.clone()) {
-            Submitted::Accepted => println!("Thanks, it's on its way. To have it deleted, tell us its number: {}", report.id),
+            Submitted::Accepted => println!(
+                "Thanks, it's on its way. To have it deleted, write to privacy@example.org and name this number: {}",
+                report.id
+            ),
             Submitted::Gone => println!("Not sent, as this was already answered in another window."),
             Submitted::NotSaved => {
                 if ask("That couldn't be saved. Is the disk full? Try again? yes or no")? == "yes" {

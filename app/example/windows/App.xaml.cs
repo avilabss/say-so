@@ -162,7 +162,7 @@ public partial class App : Application
         }
         if (always.IsChecked == true && !SaySo.SetReporting(Reporting.Always)) await TellLost();
         if (submitted == Submitted.Gone) await Tell("Not sent", "This was already answered in another window.");
-        else await Tell("Thanks", $"It's on its way. To have it deleted, tell us its number:\n{report.Id}");
+        else await Tell("Thanks", $"It's on its way. To have it deleted, write to privacy@example.org and name this number:\n{report.Id}");
     }
 
     private async Task AskForProblem()
@@ -178,7 +178,7 @@ public partial class App : Application
 
     private Task TellLost() => Tell("That couldn't be saved", "Is the disk full?");
 
-    private async Task Tell(string title, string text) => await Ask(title, new TextBlock { Text = text }, null, "OK");
+    private async Task Tell(string title, string text) => await Ask(title, new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, null, "OK");
 
     private async Task<bool> Ask(string title, UIElement content, string? yes, string no) => await new ContentDialog
     {

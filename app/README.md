@@ -13,10 +13,18 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
 6. **Call `should_ask_first` before anything else loads,** and not on the thread for the screen. After two starts in a row that crashed within
    10 seconds, it is true if there is something to ask: then ask at once, or the person never gets to answer. If nothing needs an answer, it
    sends what waits, as the app may be about to crash again. That takes up to 3 seconds in all. After short looks it takes a few milliseconds.
+   So the first picture can wait for it, but for 0.1 seconds at most. If there is something to ask, load the rest once that is answered.
 7. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
-   (`describe_problem`, show it, `submit_report`). If saving a choice returns false, say so.
-8. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or needs no answer any more.
-9. **Show how much room a note has:** `note_room`. What is over 4,000 bytes is cut off.
+   (`describe_problem`, show it, `submit_report`). If saving a choice returns false, say so. Don't promise that "Always" never asks: on Apple's
+   systems some crashes and all hangs still need an answer, and on iOS 16 each crash.
+8. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or needs no answer any more. If it couldn't
+   be saved, leave the question open. Save "Always" only after that, if it was chosen.
+9. **Show the report's number with an address of yours,** such as "To have it deleted, write to privacy@example.org and name this number". Say So
+   doesn't know who runs the server, so the address has to come from you. Reports say nothing about who sent them, so the number is the only way
+   to find one, and it isn't shown again. What goes out by itself after "Always" shows none. If a button opens a mail, put the number into the
+   `mailto:` link itself: some mail apps on Android ignore an intent's extras.
+   [Deleting it](../deploy/README.md#when-someone-wants-their-report-deleted) is one command.
+10. **Show how much room a note has:** `note_room`. What is over 4,000 bytes is cut off.
 
 The wording is in [docs/design.md](../docs/design.md#the-questions). [`example/`](example) does all of this, in a terminal and with the screens of Android, Apple and Windows.
 
@@ -29,6 +37,8 @@ let say_so = SaySo::start(app, folder, Arc::new(Linux::new()));
 
 `folder` is one of the app's own, for its settings and used by nothing else. The panic hook and the signal handlers that were there before still run. A library that
 recovers from signals by itself has to be started later, so that it sees them first.
+
+GTK ends an app that has no window. So `hold` it before `should_ask_first` begins on another thread, and ignore a second activation until it is done.
 
 ## Android
 
@@ -78,12 +88,20 @@ static let starting = Task.detached(priority: .userInitiated) {
 
 MetricKit tells of a crash whenever it likes, mostly within 0.1 s. So look for `crashToAskAbout` after the first picture and again at each
 `Notification.Name.saySoCrash`, as [the example](example/apple) does. In a run from Xcode, the debugger takes the crash and MetricKit never
-hears of it. A signal handler notes only that the app crashed. The handlers that were there before still run, and a library that recovers from
+hears of it. If the main thread is busy at the start, a detached task can wait behind it: `shouldAskFirst` comes sooner on a `DispatchQueue`.
+
+On the Mac, the scene's phase doesn't tell that somebody came back from another app. `NSApplication.didBecomeActiveNotification` does.
+A SwiftUI window for "Report a problem" may come back at the next start without the main one. An `NSWindow` with `isRestorable = false` doesn't.
+
+A signal handler notes only that the app crashed. The handlers that were there before still run, and a library that recovers from
 signals by itself has to be started later.
 
 Builds with the same bundle ID share the folder, and so the answers. Give test builds one of their own with `folder:`, or a yes given
 there counts for the real one too. The same goes for Android and its application ID. On Android each folder also has its own crashes.
 MetricKit doesn't tell whose a crash was, so on Apple's systems either build may ask about the other's. Only a bundle ID of its own prevents that.
+
+A build for release keeps its table of symbols unless it is an archive. For a size that means something, set `DEPLOYMENT_POSTPROCESSING = YES`
+and `LD_EXPORT_SYMBOLS = NO`.
 
 The App Store wants a privacy manifest. [The example's](example/apple/Example/PrivacyInfo.xcprivacy) has all that Say So needs.
 
@@ -100,7 +118,11 @@ UnhandledException += (_, e) => SaySoWindows.Threw(e.Exception);
 
 WinUI ends the app without telling anyone when something throws after an `await` on its thread, or in what the app puts into its
 `DispatcherQueue`. `WatchThisThread` sees the first. For the second there is only the log of Windows, which doesn't say where, so rather
-`await`. The places are only known in a program built with Native AOT.
+`await`. From other threads, `Post` to the `SynchronizationContext.Current` that this thread has after `WatchThisThread`. The places are only
+known in a program built with Native AOT.
+
+Only one `ContentDialog` can be open, so let questions wait for each other. Give the one with a report no default button, or pressing Enter twice
+sends it unseen. A scroll bar lies on top of what a dialog shows, so leave 12 pixels free at the right.
 
 An app all in Rust uses `SaySo::start(app, folder, Arc::new(Windows))`.
 
@@ -123,3 +145,11 @@ Run the server, announce `example` 1.4.0 with `scan` and `export`, and then eith
 - in `example/android`: `./gradlew installRelease`, with `adb reverse tcp:8080 tcp:8080` for a phone that is plugged in, or
 - `example/apple/Example.xcodeproj` in Xcode. `SAY_SO_SERVER` in the build settings is the server's address, or
 - in `example/windows`: `dotnet publish`, then `Example.exe http://127.0.0.1:8080`.
+
+In tests of an app of your own:
+
+- **Let the app run for 12 seconds** before a crash that isn't meant to be one at the start. Two in a row within 10 seconds bring `should_ask_first`.
+- **Test "Always" first.** Reports go out once an hour at most, and one that the person sent themselves counts too.
+- **Test "Never" last on Apple's systems.** While any of the last 32 starts had it, a crash that can't be told apart from others is dropped.
+  On iOS 16 that is every crash.
+- **On iOS 16, use a bundle ID that the phone has known since before its last restart.** Until then it records no crashes of the app.

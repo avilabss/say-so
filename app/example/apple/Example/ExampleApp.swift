@@ -46,7 +46,12 @@ struct ContentView: View {
             await look()
         }
         .onReceive(NotificationCenter.default.publisher(for: .saySoCrash)) { _ in Task { await look() } }
+        #if os(macOS)
+        // The phase stays the same when somebody goes to another app and comes back
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in saySo?.cameToFront() }
+        #else
         .onChange(of: phase) { phase in if phase == .active { saySo?.cameToFront() } }
+        #endif
         .sheet(item: $question, onDismiss: { told = tellNext; tellNext = nil }) { question in
             ReportQuestion(question: question) { answer($0, note: $1) }
         }
@@ -131,7 +136,7 @@ struct ContentView: View {
         let isKept = answer == .yes || saySo.setReporting(reporting: .always)
         tellNext = (submitted == .gone
             ? "Not sent, as this was already answered in another window."
-            : "Thanks, it's on its way. To have it deleted, tell us its number:\n\(id)") + (isKept ? "" : "\n\(Self.lost)")
+            : "Thanks, it's on its way. To have it deleted, write to privacy@example.org and name this number:\n\(id)") + (isKept ? "" : "\n\(Self.lost)")
         return true
     }
 
