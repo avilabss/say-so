@@ -62,8 +62,20 @@ pub struct Start {
     /// What the person had chosen when it ended. It decides about its crash whenever that becomes known, whatever the clock said and
     /// whatever was chosen since
     pub choice: Reporting,
+    /// The least that was chosen while it ran, for a hang that it survived: nobody knows which choice that was under
+    pub least: Reporting,
     /// Not if it only ended: people look at something and close the app, and systems end it when they need the memory
     pub crashed_at: Option<i64>,
+}
+
+impl Reporting {
+    fn least(self, other: Reporting) -> Reporting {
+        match (self, other) {
+            (Reporting::Never, _) | (_, Reporting::Never) => Reporting::Never,
+            (Reporting::Always, Reporting::Always) => Reporting::Always,
+            _ => Reporting::Ask,
+        }
+    }
 }
 
 impl Start {
@@ -96,8 +108,11 @@ impl Waiting {
 impl Reports {
     /// The app starts. Tells how many starts right before this one were short.
     pub fn begin(&mut self, start: Start) -> u8 {
-        self.seen = self.seen.min(start.at); // If the clock was put back, or nothing would be seen until it is that late again
-        self.starts.push(Start { choice: self.reporting, ..start });
+        if self.seen > start.at {
+            // The clock was put back, perhaps before the last crash. Its start tells whether that is known
+            self.seen = start.at - i64::from(DAYS_KEPT) * 24 * HOUR * 1000;
+        }
+        self.starts.push(Start { choice: self.reporting, least: self.reporting, ..start });
         self.starts.drain(..self.starts.len().saturating_sub(STARTS_KEPT));
         self.short_starts = self.short_starts.saturating_add(1);
         self.short_starts - 1
@@ -120,7 +135,8 @@ impl Reports {
     #[cfg(any(target_os = "android", target_os = "linux", windows, test))]
     pub fn noted(&mut self, id: &str, at: i64) -> Option<Reporting> {
         if !self.starts.iter().any(|start| start.id == id) {
-            // From a version before the first release, or it couldn't be written down. Now it is, should the note come again
+            // From a version before the first release, or it couldn't be written down. The note is certainly ours, as it was in our
+            // folder. Now its start is known, should the file stay. It is the first to go when there are too many
             self.starts.insert(0, Start { id: id.into(), ..Default::default() });
         }
         self.crashed(&|start| start.id == id, at).map(|start| start.choice)
@@ -131,10 +147,11 @@ impl Reports {
     #[cfg(any(target_vendor = "apple", test))]
     pub fn recorded(&mut self, second: i64, is_hang: bool, this: &str, now: i64) -> Option<Reporting> {
         let latest = second * 1000 + 999; // A start is before its crash
-        let mut others = self.starts.iter_mut().rev().filter(|start| start.id != this);
-        if second * 1000 > now {
+        let are_in_order = self.starts.is_sorted_by_key(|start| start.at);
+        let others = self.starts.iter_mut().rev().filter(|start| start.id != this);
+        if second * 1000 > now || !are_in_order {
             // The clock was put back since, so no time tells which start it was
-            return Some(if others.any(|start| start.choice == Reporting::Never) { Reporting::Never } else { Reporting::Ask });
+            return others.map(|start| start.least).reduce(Reporting::least);
         }
         // The app may have started again within that second, and one crash isn't two failed starts. The record is made after our
         // mark, so its second can be the next one
@@ -150,9 +167,10 @@ impl Reports {
             }
         }
         let Some(start) = found else { return (latest >= self.seen).then_some(Reporting::Ask) };
-        if !is_hang {
-            start.crashed_at.get_or_insert(latest); // Where there was no stack left to mark it on
+        if is_hang {
+            return Some(start.least);
         }
+        start.crashed_at.get_or_insert(latest); // Where there was no stack left to mark it on
         Some(start.choice)
     }
 
@@ -245,6 +263,7 @@ impl Reports {
                 (Reporting::Always, before) | (Reporting::Ask, before @ Reporting::Never) => before,
                 _ => reporting,
             };
+            start.least = start.least.least(start.choice);
         }
         self.waiting.iter_mut().for_each(|waiting| waiting.is_agreed = false);
         if self.reporting == Reporting::Always && reporting == Reporting::Ask {
@@ -455,6 +474,13 @@ mod tests {
         assert_eq!(reports.recorded(NOW, true, "b", second + 800), Some(Ask));
         assert_eq!(failed(&reports), [false, false]);
 
+        // It may have been before a change in the same start
+        reports.choose(Never, "a");
+        reports.choose(Always, "a");
+        assert_eq!(reports.recorded(NOW, true, "b", second + 800), Some(Never));
+        assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Always));
+        reports = started(&[200, 700]);
+
         // The choice of its start counts, not the one made just before MetricKit told
         reports.choose(Always, "b");
         assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Ask));
@@ -463,8 +489,9 @@ mod tests {
         assert_eq!(reports.recorded(NOW, false, "b", second + 800), Some(Never));
         // The clock was put back after the first one, so the second one looks like it
         let mut reports = started(&[60_000, 0, 700]);
-        reports.starts[0].choice = Never;
+        reports.starts[0].least = Never;
         assert_eq!(reports.recorded(NOW + 61, false, "c", second + 800), Some(Never));
+        assert_eq!(reports.recorded(NOW + 61, false, "c", second + 99_000), Some(Never), "also once it is that late again");
         assert_eq!(started(&[0, 700]).recorded(NOW - 60, false, "b", second + 800), None, "from before this installation");
     }
 

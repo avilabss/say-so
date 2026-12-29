@@ -231,6 +231,7 @@ impl SaySo {
         // Android keeps up to 128 bytes of `Self::origin`: 7 before the version, 32 for it, 32 for the build, 2 between, 10 for the start
         let system_version = device.version[..device.version.floor_char_boundary(45)].to_owned();
         let origin = Origin { version: version(&app.version), build: version(&app.build), system_version };
+        // As long as Android has room for. It is told from the 32 that are kept, so one in 134 million would be taken for another
         let this = random::<4>();
         #[cfg(any(target_os = "android", target_os = "linux", windows))]
         if !device.notes_native_crashes {
@@ -263,7 +264,7 @@ impl SaySo {
                     origin: origin.text(&this),
                     ..Start::default()
                 };
-                (reports.begin(start), std::mem::replace(&mut reports.is_reading, true))
+                (reports.begin(start), std::mem::take(&mut reports.is_reading))
             })
             .unwrap_or_default();
         let say_so = Arc::new_cyclic(|itself| SaySo {
@@ -373,8 +374,12 @@ impl SaySo {
     /// The newest crash that the person hasn't decided about. After "Always" only one from before that choice. The first call reads
     /// the system's records, which takes some milliseconds, so not on the thread for the screen.
     pub fn crash_to_ask_about(&self) -> Option<Report> {
-        self.collect();
-        self.undecided()
+        // In an app that is about to crash again, the first one found has to do
+        let is_urgent = self.may_keep_failing && self.reports.read().keeps_failing();
+        self.undecided().filter(|_| is_urgent).or_else(|| {
+            self.collect();
+            self.undecided()
+        })
     }
 
     /// Call it before anything else loads. After two starts in a row that crashed within seconds, it is true if there is a crash to
@@ -546,6 +551,7 @@ impl SaySo {
     fn collect_notes(&self) {
         let (files, notes): (Vec<_>, Vec<_>) = catch::notes(&self.folder).into_iter().unzip();
         let result = self.reports.change(|reports| {
+            reports.is_reading = true; // What comes next
             for note in notes.into_iter().flatten() {
                 if let Some(choice) = reports.noted(&note.start, note.at) {
                     reports.add(self.message(note.origin, note.at / 1000, note.crash), note.at, choice);
@@ -714,8 +720,8 @@ mod tests {
             self.answer.clone()
         }
 
-        fn crashes(&self, _: i64) -> Vec<SystemCrash> {
-            self.crashes.clone()
+        fn crashes(&self, after: i64) -> Vec<SystemCrash> {
+            self.crashes.iter().filter(|crash| crash.at > after).cloned().collect()
         }
     }
 
@@ -967,7 +973,9 @@ mod tests {
         let (first, _) = start("future", fake(vec![ahead.clone()]));
         first.collect();
         thread::sleep(Duration::from_millis(2));
-        let (second, _) = start("future", fake(vec![ahead, hang_in("2", now_exactly())]));
+        // And the clock was put back while the second one ran
+        left_behind("future", |reports| reports.seen = now_exactly() + 3_600_000);
+        let (second, _) = start("future", fake(vec![ahead, hang_in("2", now_exactly() - 2000)]));
         second.collect();
         assert_eq!(second.reports.read().waiting[0].message.times, 2, "each once");
         fs::remove_dir_all(folder("future")).unwrap();
@@ -1022,6 +1030,13 @@ mod tests {
         assert!(!looked.should_ask_first());
         assert!(start.elapsed() < Duration::from_millis(300));
         looked.collect(); // Waits for the thread that still does
+        // Nor after starts that didn't even begin to read them
+        for _ in ["third", "fourth"] {
+            start_slowly("slow", vec![]);
+        }
+        let start = Instant::now();
+        assert!(!start_slowly("slow", vec![]).should_ask_first());
+        assert!(start.elapsed() < Duration::from_millis(300));
         // Nor does changing the settings wait for them
         let start = Instant::now();
         assert!(start_slowly("slow", vec![]).set_reporting(Reporting::Never));
@@ -1048,6 +1063,8 @@ mod tests {
             let note = format!("say-so 1.3.0 400 15 #{id}\n{}\npanic-hook panic\n-\n", now_exactly() - 500);
             fs::write(folder("notes").join(format!("crash-{id}")), note).unwrap();
         }
+        // Nor does one go that can't be read
+        fs::create_dir(folder("notes").join("crash-3")).unwrap();
         let say_so = start_slowly("notes", vec![]);
         // As long as it can't be written down, the note stays
         let new = folder("notes").join("reports.new");
@@ -1057,9 +1074,13 @@ mod tests {
         fs::remove_dir(new).unwrap();
         let start = Instant::now();
         assert!(say_so.should_ask_first());
+        assert!(say_so.crash_to_ask_about().is_some());
         assert!(start.elapsed() < Duration::from_millis(300));
+        assert!(say_so.reports.read().is_reading);
         say_so.collect();
+        assert!(!say_so.reports.read().is_reading);
         assert!(!folder("notes").join("crash-2").exists());
+        assert!(crate::catch::notes(&folder("notes")).is_empty());
         wait_for_threads(&say_so);
         fs::remove_dir_all(folder("notes")).unwrap();
     }

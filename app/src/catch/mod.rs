@@ -147,14 +147,15 @@ pub struct Noted {
     pub crash: Crash,
 }
 
-/// The files of earlier processes, each with what it says. None for one that can't be read.
+/// The files of earlier processes, each with what it says. None if that is no note. One that can't be opened isn't there, for the
+/// next start to try.
 pub fn notes(folder: &Path) -> Vec<(PathBuf, Option<Noted>)> {
     let files = fs::read_dir(folder).into_iter().flatten().flatten();
     files
         .filter_map(|file| {
             let name = file.file_name().into_string().ok().filter(|name| name.starts_with("crash-"))?;
-            let text = fs::read_to_string(file.path());
-            Some((file.path(), text.ok().and_then(|text| read(name, &text))))
+            let text = fs::read(file.path()).ok()?;
+            Some((file.path(), read(name, &String::from_utf8_lossy(&text))))
         })
         .collect()
 }

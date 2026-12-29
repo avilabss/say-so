@@ -87,7 +87,8 @@ library of 168 KB (**m**).
   0.1 seconds at most there, however slow the system's records are. Only if the app ended while it read them, the next start gives them the 3 seconds.
 - **A crash belongs to a start of the app,** and each start keeps what the person had chosen when it ended. So a crash that only becomes known later
   is asked about, sent or forgotten by the choice of its time, whatever the clock said. Each start has a random number that goes with its notes
-  and with Android's record, and stays on the device. Windows' log names the process. MetricKit has only the second, which has to do.
+  and with Android's record, and stays on the device. Windows' log names the process. MetricKit has only the second, which has to do: if
+  the clock was put back in between, the strictest choice of the known starts counts, as for a hang that a start survived.
 - **A test build** with the same application ID but its own folder doesn't know the numbers of the other's starts, so each sees only its own crashes.
   With MetricKit there is no way to tell, so there only another bundle ID helps.
 - **The crate's notes are read before the system's records,** and stay until their reports are written down. An app that crashes soon again may
