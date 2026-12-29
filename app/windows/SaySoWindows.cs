@@ -3,17 +3,18 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
-using uniffi.say_so;
+
+// UniFFI's names are written out, as an app may have a namespace of its own with the same name, such as App
 
 /// <summary>What C# adds to the crate on Windows: exceptions that nobody caught.</summary>
 internal static class SaySoWindows
 {
-    private static SaySo? started;
+    private static uniffi.say_so.SaySo? started;
 
     /// <summary>Call it first of all, and once. The folder is one of the app's own, for this alone.</summary>
-    public static SaySo Start(string server, string name, string version, string build, string folder)
+    public static uniffi.say_so.SaySo Start(string server, string name, string version, string build, string folder)
     {
-        started = SaySo.StartOnWindows(new App(server, name, version, build), folder);
+        started = uniffi.say_so.SaySo.StartOnWindows(new uniffi.say_so.App(server, name, version, build), folder);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Threw(e.ExceptionObject as Exception);
         return started;
     }
@@ -33,12 +34,12 @@ internal static class SaySoWindows
     /// </summary>
     public static void Threw(Exception? error)
     {
-        var errors = new List<ThrownAt>();
+        var errors = new List<uniffi.say_so.ThrownAt>();
         // Four causes and 128 places are what a report holds
         for (; error != null && errors.Count < 4; error = error.InnerException)
         {
             var places = new StackTrace(error).GetFrames().Take(128).Select(frame => (ulong)frame.GetNativeIP());
-            errors.Add(new ThrownAt(error.GetType().FullName ?? "unknown", places.ToArray()));
+            errors.Add(new uniffi.say_so.ThrownAt(error.GetType().FullName ?? "unknown", places.ToArray()));
         }
         if (errors.Count > 0) started?.ThrewAt(errors.ToArray());
     }
