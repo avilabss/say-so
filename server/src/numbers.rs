@@ -38,8 +38,6 @@ pub struct Kept {
     pub version: String,
     pub kind: String,
     pub body: String,
-    /// What its issue calls it, if a person wrote it
-    pub number: Option<i64>,
     /// owner/name/issues/12
     pub issue: Option<String>,
 }
@@ -215,8 +213,8 @@ impl Asked<'_> {
     }
 }
 
-const KEPT: &str = "id, day, app, version, kind, body, number, (select repository || '/issues/' || issues.number from issues
-    where issues.app = reports.app and about = 'written ' || reports.number)";
+const KEPT: &str = "id, day, app, version, kind, body,
+    (select repository || '/issues/' || number from issues where about = 'written ' || mark)";
 
 fn kept(row: &Row) -> Result<Kept> {
     Ok(Kept {
@@ -226,8 +224,7 @@ fn kept(row: &Row) -> Result<Kept> {
         version: row.get(3)?,
         kind: row.get(4)?,
         body: row.get(5)?,
-        number: row.get(6)?,
-        issue: row.get(7)?,
+        issue: row.get(6)?,
     })
 }
 
@@ -245,7 +242,7 @@ pub struct Shown {
 
 pub fn report(db: &Connection, id: &str) -> Result<Option<Shown>> {
     let sql = format!("select {KEPT}, named from reports where id = ?");
-    let found = db.query_row(&sql, [id], |row| Ok((kept(row)?, row.get(8)?))).optional()?;
+    let found = db.query_row(&sql, [id], |row| Ok((kept(row)?, row.get(7)?))).optional()?;
     let Some((report, named)) = found else { return Ok(None) };
     let same = "select id from reports where problem = (select problem from reports where id = ?1) and id <> ?1
                 order by day desc limit 20";
@@ -258,31 +255,30 @@ pub fn newest_of(db: &Connection, problem: &str) -> Result<Option<String>> {
     db.query_row("select id from reports where problem = ? order by day desc limit 1", [problem], |row| row.get(0)).optional()
 }
 
-/// What a number in an issue stands for
-pub enum Written {
-    /// The report with this `id`
+/// What an issue is about
+pub enum Told {
+    /// The report with this `id`, or the newest of its problem
     Here(String),
-    /// It was here. Its issue, unless that is unknown too
-    Gone(Option<String>),
-    NotYet,
+    Gone,
+    /// None of ours, or not read yet after a restored backup
+    Unknown,
 }
 
-pub fn written(db: &Connection, app: &str, number: i64) -> Result<Written> {
-    let id = db.query_row("select id from reports where app = ? and number = ?", params![app, number], |row| row.get(0));
-    if let Some(id) = id.optional()? {
-        return Ok(Written::Here(id));
-    }
-    let given = "select 1 from last_numbers where app = ? and ? between 1 and last";
-    if !db.prepare(given)?.exists(params![app, number])? {
-        return Ok(Written::NotYet);
-    }
-    let issue = "select repository || '/issues/' || number from issues where app = ? and about = 'written ' || ?";
-    Ok(Written::Gone(db.query_row(issue, params![app, number], |row| row.get(0)).optional()?))
+pub fn told(db: &Connection, repository: &str, issue: i64) -> Result<Told> {
+    let about = "select about from issues where repository = ? and number = ?";
+    let about: Option<String> = db.query_row(about, params![repository, issue], |row| row.get(0)).optional()?;
+    let Some(about) = about else { return Ok(Told::Unknown) };
+    let id = match about.strip_prefix("written ") {
+        Some(mark) => db.query_row("select id from reports where mark = ?", [mark], |row| row.get(0)).optional()?,
+        None => newest_of(db, &about)?,
+    };
+    Ok(id.map_or(Told::Gone, Told::Here))
 }
 
-/// Apps with an issue about something that a person wrote
-pub fn apps_with_numbers(db: &Connection) -> Result<Vec<String>> {
-    db.prepare("select app from last_numbers order by app")?.query_map([], |row| row.get(0))?.collect()
+/// Those with an issue about what someone wrote to this app, or to any
+pub fn repositories(db: &Connection, app: Option<&str>) -> Result<Vec<String>> {
+    let sql = "select distinct repository from issues where about like 'written %' and (?1 is null or app = ?1) order by 1";
+    db.prepare(sql)?.query_map([app], |row| row.get(0))?.collect()
 }
 
 pub fn all_apps(db: &Connection) -> Result<Vec<String>> {

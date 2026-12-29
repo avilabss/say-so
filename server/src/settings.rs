@@ -39,10 +39,14 @@ impl Settings {
             Ok((app.to_owned(), is_repository(repository)?))
         });
         let issues: Vec<_> = issues.collect::<Result<_, String>>()?;
-        // Each app's issues are counted by the day and numbered, which has to be read back from one place
-        for (i, (app, _)) in issues.iter().enumerate() {
+        for (i, (app, repository)) in issues.iter().enumerate() {
+            // How many issues an app got today has to be read back from one place before it gets another
             if issues[..i].iter().any(|(known, _)| known == app) {
                 return Err(format!("SAY_SO_GITHUB_ISSUES has more than one repository for {app}"));
+            }
+            // The same one for GitHub but two for us, so its issues would count twice
+            if issues[..i].iter().any(|(_, known)| known != repository && known.eq_ignore_ascii_case(repository)) {
+                return Err(format!("SAY_SO_GITHUB_ISSUES has {repository} in two spellings"));
             }
         }
         let github = match (value("SAY_SO_GITHUB_APP"), value("SAY_SO_GITHUB_KEY")) {
@@ -93,7 +97,7 @@ mod tests {
         for wrong in [&whole[1..], &whole[2..], &[("SAY_SO_GITHUB_ISSUES", "me/one")]] {
             assert!(read(wrong).is_err(), "{wrong:?}");
         }
-        for issues in ["one=me/one, one=me/two", "one=me/../x"] {
+        for issues in ["one=me/one, one=me/two", "one=me/one, two=me/One", "one=me/../x"] {
             assert!(read(&[whole[0], whole[1], ("SAY_SO_GITHUB_ISSUES", issues)]).is_err(), "{issues}");
         }
     }

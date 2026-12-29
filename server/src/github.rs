@@ -87,6 +87,7 @@ struct Author {
 #[derive(Deserialize)]
 struct Opened {
     number: i64,
+    created_at: String,
 }
 
 impl Bridge {
@@ -110,8 +111,25 @@ impl Bridge {
         let mut troubles = vec![];
         let mut changes = MOST_CHANGES_A_ROUND;
         let repositories: BTreeSet<String> = self.settings.issues.iter().map(|(_, repository)| repository.clone()).collect();
+        let mut read = vec![];
         for repository in &repositories {
-            if let Err(trouble) = self.keep_up(receiver, repository, now, &mut changes)
+            match self.read_and_open(receiver, repository, now, &mut changes) {
+                Ok(token) => read.push((repository, token)),
+                Err(trouble) => {
+                    if self.note(trouble, repository, &mut troubles) {
+                        return Err(troubles.join("; "));
+                    }
+                }
+            }
+        }
+        // After every new one, and each repository with its share: those of hundreds of old issues could take up every round.
+        // What one doesn't need is for those after it, and what is left to change waits for the next round
+        for (i, (repository, token)) in read.iter().enumerate() {
+            let mut share = changes.div_ceil(read.len() - i);
+            changes -= share;
+            let written = self.write_changes(receiver, repository, token, seconds, &mut share);
+            changes += share;
+            if let Err(trouble) = written
                 && self.note(trouble, repository, &mut troubles)
             {
                 break;
@@ -135,14 +153,14 @@ impl Bridge {
     }
 
     /// Reads a repository before anything is written there. So an issue whose opening was never confirmed is found, and one that a
-    /// restored backup doesn't know, with its number and its day.
-    fn keep_up(
+    /// restored backup doesn't know, with its day. Returns the token for the rest of the round.
+    fn read_and_open(
         &mut self,
         receiver: &Receiver,
         repository: &str,
         now: OffsetDateTime,
         changes: &mut usize,
-    ) -> Result<(), Trouble> {
+    ) -> Result<String, Trouble> {
         let us = self.sign(now)?;
         let author = match &self.author {
             Some(author) => author.clone(),
@@ -163,13 +181,45 @@ impl Bridge {
         self.read.insert(repository.into(), now.unix_timestamp() - 60);
 
         let today = now.date().format(DAY)?;
-        let now = now.unix_timestamp();
-        let mut visit = Visit { bridge: self, receiver, repository, token: token.token, now, today, changes };
+        let mut visit =
+            Visit { bridge: self, receiver, repository, token: &token.token, now: now.unix_timestamp(), today, changes };
         for (app, _) in self.settings.issues.iter().filter(|(_, known)| known == repository) {
-            // Changes last: those of hundreds of old issues could take up every round
             visit.open_written(app)?;
             visit.open_new(app)?;
-            visit.write_changes(app)?;
+        }
+        Ok(token.token)
+    }
+
+    fn write_changes(
+        &self,
+        receiver: &Receiver,
+        repository: &str,
+        token: &str,
+        now: i64,
+        most: &mut usize,
+    ) -> Result<(), Trouble> {
+        // Not in the loop's head, which would keep the store locked for all of the loop
+        let issues = receiver.store().issues(repository)?;
+        for issue in issues {
+            if *most == 0 || issue.closed && !issue.came_back {
+                continue;
+            }
+            let Some(problem) = receiver.store().problem(&issue.about)? else { continue };
+            let text = body(&problem, &receiver.store().seen(&problem.id)?);
+            if !issue.came_back && (text == issue.body || now - issue.written < SECONDS_BETWEEN_CHANGES) {
+                continue;
+            }
+            let mut change = json!({ "body": text });
+            if issue.came_back {
+                change["state"] = "open".into();
+            }
+            *most -= 1;
+            match self.patch(token, &format!("repos/{repository}/issues/{}", issue.number), &change) {
+                Ok(()) => receiver.store().issue_written(repository, &issue.about, &text, now)?,
+                // Someone didn't want it, which is as good as "not planned"
+                Err(Trouble::Gone) => receiver.store().issue_is(repository, issue.number, Some(now), true)?,
+                Err(trouble) => return Err(trouble),
+            }
         }
         Ok(())
     }
@@ -187,8 +237,9 @@ impl Bridge {
     ) -> Result<(), Trouble> {
         let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
         for page in 1.. {
+            // By the day of opening, which never changes: one that is changed meanwhile would move, and another slip past us
             let address = format!(
-                "repos/{repository}/issues?state=all&sort=updated&direction=asc&since={since}&per_page={PAGE}&page={page}"
+                "repos/{repository}/issues?state=all&sort=created&direction=asc&since={since}&per_page={PAGE}&page={page}"
             );
             let listed: Vec<Listed> = self.get(token, &address)?;
             let store = receiver.store();
@@ -199,11 +250,7 @@ impl Bridge {
                 }
                 let body = issue.body.as_deref().unwrap_or_default();
                 if let Some((app, about)) = marked(body) {
-                    let day = OffsetDateTime::parse(&issue.created_at, &Rfc3339)?.date().format(DAY)?;
-                    store.issue_opened(repository, about, app, issue.number, body, &day, now)?;
-                    if let Some(number) = about.strip_prefix("written ").and_then(|number| number.parse().ok()) {
-                        store.number_is_used(app, number)?;
-                    }
+                    store.issue_opened(repository, about, app, issue.number, body, &day(&issue.created_at)?, now)?;
                 }
                 let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
                 let settled = matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate"));
@@ -249,49 +296,28 @@ impl Bridge {
     }
 }
 
-/// One repository in one round
+/// Opens issues in one repository in one round
 struct Visit<'a> {
     bridge: &'a Bridge,
     receiver: &'a Receiver,
     repository: &'a str,
-    token: String,
+    token: &'a str,
     now: i64,
+    /// As far as we know. GitHub says it with each issue that it opens, and a round can go on past midnight
     today: String,
     /// So many are left in this round
     changes: &'a mut usize,
 }
 
 impl Visit<'_> {
-    fn write_changes(&mut self, app: &str) -> Result<(), Trouble> {
-        let issues = self.receiver.store().issues(app, self.repository)?;
-        for issue in issues {
-            if *self.changes == 0 || issue.closed && !issue.came_back {
-                continue;
-            }
-            let Some(problem) = self.receiver.store().problem(&issue.about)? else { continue };
-            let text = body(&problem, &self.receiver.store().seen(&problem.id)?);
-            if !issue.came_back && (text == issue.body || self.now - issue.written < SECONDS_BETWEEN_CHANGES) {
-                continue;
-            }
-            let mut change = json!({ "body": text });
-            if issue.came_back {
-                change["state"] = "open".into();
-            }
-            *self.changes -= 1;
-            match self.bridge.patch(&self.token, &format!("repos/{}/issues/{}", self.repository, issue.number), &change) {
-                Ok(()) => self.receiver.store().issue_written(self.repository, &issue.about, &text, self.now)?,
-                // Someone didn't want it, which is as good as "not planned"
-                Err(Trouble::Gone) => self.receiver.store().issue_is(self.repository, issue.number, Some(self.now), true)?,
-                Err(trouble) => return Err(trouble),
-            }
-        }
-        Ok(())
-    }
-
     fn open_new(&mut self, app: &str) -> Result<(), Trouble> {
         let left = self.left(app, false)?;
         let problems = self.receiver.store().without_issue(app, self.repository, left)?;
+        let begun = self.today.clone();
         for problem in problems {
+            if self.today != begun {
+                break; // Midnight has passed, and on the new day it is first the turn of what people wrote
+            }
             let text = body(&problem, &self.receiver.store().seen(&problem.id)?);
             self.open(app, &problem.id, &title(&problem.title), &text)?;
         }
@@ -304,12 +330,8 @@ impl Visit<'_> {
         let left = self.left(app, true)?;
         let reports = self.receiver.store().written_without_issue(app, self.repository, &self.today, left)?;
         for report in reports {
-            // Before the issue is opened, so that it is known again if no answer comes
-            let number = self.receiver.store().number(app, &report.id)?;
-            let Some(number) = number else { continue };
-            let about = format!("written {number}");
-            let title = format!("Report {number}: someone had a problem with {} on {}", report.version, report.system);
-            self.open(app, &about, &title, &written_body(app, number, &report))?;
+            let title = format!("Someone had a problem with {} on {}", report.version, report.system);
+            self.open(app, &format!("written {}", report.mark), &title, &written_body(app, &report))?;
         }
         Ok(())
     }
@@ -325,11 +347,17 @@ impl Visit<'_> {
     fn open(&mut self, app: &str, about: &str, title: &str, text: &str) -> Result<(), Trouble> {
         let issue = json!({ "title": title, "body": text });
         *self.changes -= 1;
-        let opened: Opened = self.bridge.post(&self.token, &format!("repos/{}/issues", self.repository), &issue)?;
+        let opened: Opened = self.bridge.post(self.token, &format!("repos/{}/issues", self.repository), &issue)?;
+        self.today = day(&opened.created_at)?;
         self.receiver.store().issue_opened(self.repository, about, app, opened.number, text, &self.today, self.now)?;
         sleep(self.bridge.pause);
         Ok(())
     }
+}
+
+/// The UTC day of a moment as GitHub writes it, always in UTC
+fn day(moment: &str) -> Result<String, Trouble> {
+    Ok(OffsetDateTime::parse(moment, &Rfc3339)?.date().format(DAY)?)
 }
 
 fn answered(mut answer: Response<Body>) -> Result<Response<Body>, Trouble> {
@@ -354,7 +382,8 @@ fn answered(mut answer: Response<Body>) -> Result<Response<Body>, Trouble> {
     }
 }
 
-/// Hidden in each issue, to know it again after a crash or a restored backup
+/// Hidden in each issue, to know it again after a crash or a restored backup. Where someone took it out, a restored backup that
+/// doesn't know the issue opens another
 fn mark(app: &str, about: &str) -> String {
     format!("<!-- say-so {app} {about} -->")
 }
@@ -394,21 +423,21 @@ fn body(problem: &Known, seen: &[(String, String, i64)]) -> String {
 }
 
 /// Public, and the app promises that only we read what someone writes. So only the version that we announced, the system from our own
-/// list, our day and our number: no note, no device, no version of the system, which is the sender's text, no `id`, with which the
-/// report could be deleted, and no address of the dashboard. No # before the number, as GitHub would link it to another issue.
-fn written_body(app: &str, number: i64, report: &Written) -> String {
-    let Written { version, system, day, .. } = report;
+/// list and our day: no note, no device, no version of the system, which is the sender's text, no `id`, with which the report could
+/// be deleted, and no address of the dashboard.
+fn written_body(app: &str, report: &Written) -> String {
+    let Written { mark: which, version, system, day } = report;
     format!(
-        "Someone reported a problem with {version} on {system}. It came in on {day}, and our number for it is {number}.\n\n\
-         What they wrote isn't here, because only we read it.\n\n{}",
-        mark(app, &format!("written {number}")),
+        "Someone reported a problem with {version} on {system}. It came in on {day}.\n\n\
+         What they wrote isn't here, because only we read it. We find it by the number of this issue.\n\n{}",
+        mark(app, &format!("written {which}")),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{names::Problem, numbers::written, store::Store};
+    use crate::{names::Problem, numbers::Told, numbers::told, store::Store};
     use aws_lc_rs::{encoding::AsDer, rsa::KeySize, signature, signature::KeyPair as _};
     use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, Method, StatusCode};
@@ -506,6 +535,8 @@ mod tests {
         receiver: Arc<Receiver>,
         bridge: Bridge,
         settings: Box<dyn Fn() -> GitHub>,
+        /// Whose reports come in
+        app: &'static str,
         reports: usize,
     }
 
@@ -536,7 +567,7 @@ mod tests {
             let receiver = Receiver::new(Store::in_memory(), || NOW.date());
             receiver.store().announce("example", "1.4.0", &[], NOW.unix_timestamp() - 9000).unwrap();
             let bridge = Self::bridge(settings());
-            Trial { there, receiver, bridge, settings, reports: 0 }
+            Trial { there, receiver, bridge, settings, app: "example", reports: 0 }
         }
 
         fn bridge(settings: GitHub) -> Bridge {
@@ -550,8 +581,8 @@ mod tests {
             let id = format!("{:032x}", self.reports);
             let body = json!({ "system": "android", "device": "SM-S908B", "note": "call me at 555-0100" }).to_string();
             let mut store = self.receiver.store();
-            let sql = "insert into reports(id, day, app, version, kind, body) values(?, '2026-12-28', 'example', ?, 'fault', ?)";
-            store.db.execute(sql, [&id, version, &body]).unwrap();
+            let sql = "insert into reports(id, day, app, version, kind, body) values(?, '2026-12-28', ?, ?, 'fault', ?)";
+            store.db.execute(sql, [&id, self.app, version, &body]).unwrap();
             let found = Problem {
                 id: problem.into(),
                 title: format!("fault in {problem}"),
@@ -566,8 +597,8 @@ mod tests {
             self.reports += 1;
             let id = format!("{:032x}", self.reports);
             let body = json!({ "system": "ios", "system_version": "call me", "device": "iPhone15,4", "note": note }).to_string();
-            let sql = "insert into reports(id, day, app, version, kind, body) values(?, ?, 'example', '1.4.0', 'problem', ?)";
-            self.receiver.store().db.execute(sql, [&id, day, &body]).unwrap();
+            let sql = "insert into reports(id, day, app, version, kind, body) values(?, ?, ?, '1.4.0', 'problem', ?)";
+            self.receiver.store().db.execute(sql, [&id, day, self.app, &body]).unwrap();
             id
         }
 
@@ -576,10 +607,10 @@ mod tests {
             self.bridge = Self::bridge((self.settings)());
         }
 
-        /// The report that the dashboard shows for a number
-        fn find(&self, number: i64) -> Option<String> {
-            match written(&self.receiver.store().db, "example", number).unwrap() {
-                crate::numbers::Written::Here(id) => Some(id),
+        /// The report that the dashboard shows for an issue
+        fn find(&self, issue: i64) -> Option<String> {
+            match told(&self.receiver.store().db, "me/example", issue).unwrap() {
+                Told::Here(id) => Some(id),
                 _ => None,
             }
         }
@@ -661,6 +692,7 @@ mod tests {
         trial.round(NOW + HOUR).unwrap();
         assert_eq!(trial.writes(), 10);
         assert_eq!(trial.issue(1)["title"], "fault in example::crash11");
+        trial.there.lock().unwrap().today = "2026-12-29";
         trial.round(NOW + HOUR * 24).unwrap();
         assert_eq!(trial.writes(), 2);
     }
@@ -697,36 +729,102 @@ mod tests {
         trial.round(NOW + HOUR * 2).unwrap();
         assert_eq!(trial.writes(), 1);
         let issue = trial.issue(1);
-        assert_eq!(issue["title"], "Report 1: someone had a problem with 1.4.0 on ios");
+        assert_eq!(issue["title"], "Someone had a problem with 1.4.0 on ios");
+        let sql = "select mark from reports";
+        let mark: String = trial.receiver.store().db.query_row(sql, [], |row| row.get(0)).unwrap();
         // The whole text, as every word of it is public
         assert_eq!(
             issue["body"],
-            "Someone reported a problem with 1.4.0 on ios. It came in on 2026-12-27, and our number for it is 1.\n\n\
-             What they wrote isn't here, because only we read it.\n\n<!-- say-so example written 1 -->"
+            format!(
+                "Someone reported a problem with 1.4.0 on ios. It came in on 2026-12-27.\n\n\
+                 What they wrote isn't here, because only we read it. We find it by the number of this issue.\n\n\
+                 <!-- say-so example written {mark} -->"
+            )
         );
         assert_eq!(trial.find(1), Some(id.clone()));
         let shown = crate::numbers::report(&trial.receiver.store().db, &id).unwrap().unwrap().report;
-        assert_eq!((shown.number, shown.issue.as_deref()), (Some(1), Some("me/example/issues/1")));
+        assert_eq!(shown.issue.as_deref(), Some("me/example/issues/1"));
     }
 
     #[test]
-    fn a_number_never_leads_to_what_someone_else_wrote() {
+    fn an_issue_never_leads_to_what_someone_else_wrote() {
         let mut trial = Trial::new();
         let first = trial.write("2026-12-27", "one");
         trial.round(NOW).unwrap();
         assert!(trial.receiver.forget(&first).unwrap());
         let second = trial.write("2026-12-27", "two");
         trial.round(NOW).unwrap();
-        assert_eq!((trial.find(1), trial.find(2)), (None, Some(second)));
-        assert_eq!(trial.there.lock().unwrap().issues.len(), 2, "the issue of a deleted one stays");
+        assert_eq!((trial.find(1), trial.find(2)), (None, Some(second.clone())));
+        assert_eq!(trial.writes(), 2, "the issue of a deleted one stays");
 
-        // A backup from before all this is restored, and only then someone writes again
-        trial.receiver.store().db.execute_batch("delete from issues; delete from last_numbers; delete from reports").unwrap();
+        // A restored backup that has the report but not its issue
+        trial.receiver.store().db.execute("delete from issues", []).unwrap();
+        trial.restart();
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.writes(), trial.find(2)), (0, Some(second)));
+
+        // One from before all this, after someone cleaned up the issues' texts
+        trial.receiver.store().db.execute_batch("delete from issues; delete from reports").unwrap();
+        trial.there.lock().unwrap().issues.iter_mut().for_each(|issue| issue["body"] = "".into());
         trial.restart();
         let third = trial.write("2026-12-27", "three");
         trial.round(NOW).unwrap();
         assert_eq!((trial.find(1), trial.find(2), trial.find(3)), (None, None, Some(third)));
-        assert_eq!(trial.there.lock().unwrap().issues.len(), 3);
+    }
+
+    #[test]
+    fn two_apps_can_share_a_repository() {
+        let mut trial = Trial::new();
+        trial.bridge.settings.issues.push(("other".into(), "me/example".into()));
+        let ours: Vec<String> = (0..7).map(|_| trial.write("2026-12-27", "Hi")).collect();
+        trial.app = "other";
+        let others: Vec<String> = (0..7).map(|_| trial.write("2026-12-27", "Hi")).collect();
+        trial.round(NOW).unwrap();
+        trial.round(NOW + HOUR).unwrap();
+        assert_eq!(trial.writes(), 10, "5 for each");
+        assert_eq!((trial.find(1), trial.find(6)), (Some(ours[0].clone()), Some(others[0].clone())));
+    }
+
+    #[test]
+    fn issues_count_for_the_day_on_which_github_opened_them() {
+        let mut trial = Trial::new();
+        for i in 0..30 {
+            trial.report(&format!("example::crash{i}"), "1.4.0");
+        }
+        (0..7).for_each(|_| _ = trial.write("2026-12-28", "Hi"));
+        // A round that began before midnight, and all of it came after
+        trial.there.lock().unwrap().today = "2026-12-29";
+        trial.round(datetime!(2026-12-28 23:59:59 UTC)).unwrap();
+        trial.round(datetime!(2026-12-29 00:05 UTC)).unwrap();
+        assert_eq!(trial.writes(), 10);
+        assert_eq!(trial.receiver.store().opened("example", "2026-12-29").unwrap().written, 5);
+    }
+
+    #[test]
+    fn the_changes_of_one_repository_leave_room_for_the_next() {
+        let mut trial = Trial::new();
+        trial.bridge.settings.issues.push(("other".into(), "me/other".into()));
+        let everything = |trial: &mut Trial| {
+            trial.app = "example";
+            (0..40).for_each(|i| trial.report(&format!("example::crash{i}"), "1.4.0"));
+            trial.app = "other";
+            trial.report("other::crash", "1.4.0");
+        };
+        everything(&mut trial);
+        for (i, day) in ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"].into_iter().enumerate() {
+            trial.there.lock().unwrap().today = day;
+            trial.round(NOW + HOUR * 24 * i as i32).unwrap();
+        }
+        assert_eq!(trial.writes(), 41);
+
+        everything(&mut trial);
+        trial.write("2026-12-27", "Hi");
+        trial.round(NOW + HOUR * 24 * 3 + HOUR * 2).unwrap();
+        assert_eq!(trial.writes(), 1 + 15 + 1, "the new one, half of the 29 that are left, and the only one in the other");
+        assert_eq!(trial.issue(42)["title"], "Someone had a problem with 1.4.0 on ios");
+        let changed =
+            trial.there.lock().unwrap().issues.iter().filter(|issue| issue["in"] == "other").cloned().collect::<Vec<_>>();
+        assert!(changed[0]["body"].as_str().unwrap().contains("**2 reports**"));
     }
 
     #[test]
@@ -737,9 +835,7 @@ mod tests {
         assert!(trial.round(NOW).unwrap_err().contains("me/example"));
         trial.round(NOW).unwrap();
         assert_eq!(trial.writes(), 1);
-        assert_eq!(trial.find(1), Some(id.clone()));
-        let again = trial.receiver.store().number("example", &id).unwrap();
-        assert_eq!(again, Some(1), "a try that failed doesn't use up a number");
+        assert_eq!(trial.find(1), Some(id));
     }
 
     #[test]

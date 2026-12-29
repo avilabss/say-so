@@ -198,14 +198,14 @@ server compares its problems with the issues and corrects the difference, so a m
   reopened a problem when an *older* version reported it (**m**). An issue closed as not planned or as a duplicate stays closed, and a
   deleted one isn't opened again.
 - **"Report a problem"** opens an issue too, one for each report, in the same repository. That may be public, and the app promises that only we
-  read what someone writes. So the issue says only that somebody reported a problem, the version, the system, the day it came in, and a running
-  number, by which the dashboard finds the text. It doesn't have the version of the system, which is the sender's text, nor the `id`, with which
-  the report can be deleted. It is opened once that day is over in UTC, as GitHub shows the minute of opening.
+  read what someone writes. So the issue says only that somebody reported a problem, the version, the system and the day it came in. The
+  dashboard finds the text by the issue's number. The issue doesn't have the version of the system, which is the sender's text, nor the
+  `id`, with which the report can be deleted. It is opened once that day is over in UTC, as GitHub shows the minute of opening.
 - **The words can't be in an issue,** not even in a private one: it keeps every earlier text and
   [an app can't delete one](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue), so they could go neither after 90 days nor
-  when someone asks. When the report is deleted, its issue stays, and the dashboard says for its number that the text is gone.
-- **A number is given once.** The server reads the repository before it gives the next one, so that after a restored backup a number in an old
-  issue can't lead to what someone else wrote.
+  when someone asks. When the report is deleted, its issue stays, and the dashboard says for its number that the report is gone.
+- **The number is GitHub's own,** which it never gives twice and nobody can edit. One of ours could be given again after a restored backup,
+  and an old issue would lead to what someone else wrote. A random mark, hidden in the issue, tells the server which report it is about.
 
 ## Stores and law
 

@@ -50,7 +50,7 @@ impl Known {
 
 /// A report that a person wrote, as far as an issue tells of it
 pub struct Written {
-    pub id: String,
+    pub mark: String,
     pub version: String,
     pub system: String,
     /// When it came in, by our clock
@@ -169,42 +169,14 @@ impl Store {
     pub fn written_without_issue(&self, app: &str, repository: &str, today: &str, most: i64) -> Result<Vec<Written>> {
         self.db
             .prepare_cached(
-                "select id, version, body ->> 'system', day from reports where kind = 'problem' and app = ?1 and day < ?3
-                 and not exists(select 1 from issues where repository = ?2 and about = 'written ' || reports.number)
+                "select mark, version, body ->> 'system', day from reports where kind = 'problem' and app = ?1 and day < ?3
+                 and not exists(select 1 from issues where repository = ?2 and about = 'written ' || mark)
                  order by day, row limit ?4",
             )?
             .query_map(params![app, repository, today, most], |row| {
-                Ok(Written { id: row.get(0)?, version: row.get(1)?, system: row.get(2)?, day: row.get(3)? })
+                Ok(Written { mark: row.get(0)?, version: row.get(1)?, system: row.get(2)?, day: row.get(3)? })
             })?
             .collect()
-    }
-
-    /// The number that stands for a report in its issue, from now on. None if the report was deleted meanwhile.
-    pub fn number(&mut self, app: &str, id: &str) -> Result<Option<i64>> {
-        let tx = self.db.transaction()?;
-        let known: Option<Option<i64>> =
-            tx.query_row("select number from reports where id = ?", [id], |row| row.get(0)).optional()?;
-        let number = match known {
-            Some(None) => tx.query_row(
-                "insert into last_numbers values(?, 1) on conflict do update set last = last + 1 returning last",
-                [app],
-                |row| row.get(0),
-            )?,
-            Some(number) => return Ok(number),
-            None => return Ok(None),
-        };
-        tx.execute("update reports set number = ? where id = ?", params![number, id])?;
-        tx.commit()?;
-        Ok(Some(number))
-    }
-
-    /// An issue has this number, which a restored backup may not know.
-    pub fn number_is_used(&self, app: &str, number: u32) -> Result<()> {
-        self.db.execute(
-            "insert into last_numbers values(?, ?) on conflict do update set last = max(last, excluded.last)",
-            params![app, number],
-        )?;
-        Ok(())
     }
 
     /// How many issues were opened for an app on a day
@@ -213,16 +185,16 @@ impl Store {
         self.db.prepare_cached(sql)?.query_row([app, day], |row| Ok(Opened { all: row.get(0)?, written: row.get(1)? }))
     }
 
-    /// The issues in a repository about an app's problems
-    pub fn issues(&self, app: &str, repository: &str) -> Result<Vec<Issue>> {
+    /// The issues in a repository about problems, the longest unchanged first
+    pub fn issues(&self, repository: &str) -> Result<Vec<Issue>> {
         self.db
             .prepare_cached(
                 "select about, number, body, written, closed is not null, not settled and exists(
                      select 1 from reported join versions using(version)
                      where problem = about and versions.app = issues.app and announced > closed)
-                 from issues where app = ? and repository = ? and exists(select 1 from problems where id = about) order by written",
+                 from issues where repository = ? and exists(select 1 from problems where id = about) order by written",
             )?
-            .query_map([app, repository], |row| {
+            .query_map([repository], |row| {
                 Ok(Issue {
                     about: row.get(0)?,
                     number: row.get(1)?,
@@ -235,7 +207,7 @@ impl Store {
             .collect()
     }
 
-    /// We opened an issue.
+    /// We opened an issue, on this day by GitHub's clock.
     #[allow(clippy::too_many_arguments)]
     pub fn issue_opened(
         &self,
