@@ -21,8 +21,9 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
    systems some crashes and all hangs still need an answer, and on iOS 16 each crash.
 
    Save each choice, also one that looks like no change: while the file can't be read, `reporting` says "Ask" and `counts` says nothing, whatever
-   was chosen before. If a control also tells of a change when it is only shown, compare with what is on the screen, not with these two. After a
-   save that worked, leave the screen as it is instead of reading again.
+   was chosen before. So compare neither with these two nor with the screen, which may show just that. If a control also tells of a change when
+   it is only shown, ignore that event by where it comes from. If it says nothing when the shown choice is chosen again, use a button for each
+   choice, as the examples do. After a save that worked, leave the screen as it is instead of reading again.
 8. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or needs no answer any more. If it couldn't
    be saved, leave the question open. Save "Always" only if the report was `Accepted`: if it is `Gone`, the person may have said no in another window.
 9. **Show the report's number with an address of yours,** such as "To have it deleted, write to privacy@example.org and name this number". Say So

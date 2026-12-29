@@ -313,9 +313,10 @@ impl SaySo {
     }
 
     /// Whether to show the question now: after the first finished task, at the latest at the second start. Not while the file with
-    /// the answer can't be read, as there may be one.
+    /// the answer can't be read, as there may be one, and not again after a no that couldn't replace an old yes.
     pub fn should_ask_to_count(&self) -> bool {
         (self.started_before || self.task_finished.load(Ordering::Relaxed))
+            && !self.counting.is_outdated()
             && self.counting.read_within(LONGEST_BLINK).is_ok_and(|counting| counting.allowed.is_none())
     }
 
@@ -812,6 +813,24 @@ mod tests {
         std::os::unix::fs::symlink(&file, &file).unwrap();
         assert!(!say_so.should_ask_to_count());
         fs::remove_dir_all(folder("unread-count")).unwrap();
+    }
+
+    #[cfg(unix)] // Windows doesn't rename a folder in use
+    #[test]
+    fn nobody_is_asked_to_count_again_after_a_no_that_couldnt_be_written() {
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes: vec![] };
+        let (say_so, _) = start("unwritten-no", fake);
+        say_so.counting.change(|counting| counting.allow(true)).unwrap();
+        say_so.finished_a_task();
+
+        fs::rename(folder("unwritten-no"), folder("unwritten-no-away")).unwrap();
+        assert!(!say_so.clone().set_counts(false));
+        assert!(!say_so.should_ask_to_count());
+        fs::rename(folder("unwritten-no-away"), folder("unwritten-no")).unwrap();
+        assert!(!say_so.should_ask_to_count());
+        assert!(say_so.clone().set_counts(false), "the second try is written");
+        assert!(!say_so.should_ask_to_count());
+        fs::remove_dir_all(folder("unwritten-no")).unwrap();
     }
 
     #[test]

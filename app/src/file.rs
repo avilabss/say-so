@@ -29,7 +29,7 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
 
     /// Fails if there may be something that can't be read right now, such as while a virus scanner has the file on Windows.
     fn try_read(&self) -> io::Result<T> {
-        if self.is_outdated.load(Ordering::Relaxed) {
+        if self.is_outdated() {
             return Ok(T::default());
         }
         match fs::read_to_string(&self.file) {
@@ -39,12 +39,17 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
         }
     }
 
+    /// Whether a no couldn't be written down and what was there before may still be.
+    pub fn is_outdated(&self) -> bool {
+        self.is_outdated.load(Ordering::Relaxed)
+    }
+
     /// Tries again for so long if it can't be read, such as while another program has the file to itself on Windows.
     pub fn read_within(&self, longest: Duration) -> io::Result<T> {
         let start = Instant::now();
         loop {
             match self.try_read() {
-                Err(_) if start.elapsed() < longest => thread::sleep(Duration::from_millis(2)),
+                Err(_) if start.elapsed() < longest => thread::sleep(crate::A_MOMENT),
                 result => return result,
             }
         }
@@ -73,7 +78,7 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
             let before = if or_remove { read.unwrap_or_default() } else { read? };
             let mut after = before.clone();
             change(&mut after);
-            if after != before || is_unread || self.is_outdated.load(Ordering::Relaxed) {
+            if after != before || is_unread || self.is_outdated() {
                 // Renamed into place, so that nobody ever finds half a file
                 let new = self.file.with_extension("new");
                 fs::write(&new, serde_json::to_string(&after)?)?;
@@ -99,6 +104,11 @@ pub fn lock(file: PathBuf) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blocked for a few times `A_MOMENT`, so that the first try fails and a later one doesn't
+    const SOME_TRIES: Duration = Duration::from_millis(20);
+    /// So that a slow machine doesn't fail the test
+    const NEVER_REACHED: Duration = Duration::from_secs(10);
 
     #[test]
     fn a_no_counts_even_if_nothing_can_be_written() {
@@ -146,11 +156,11 @@ mod tests {
         let back = thread::spawn({
             let file = file.clone();
             move || {
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(SOME_TRIES);
                 fs::rename(aside, file).unwrap();
             }
         });
-        assert!(kept.read_within(Duration::from_secs(10)).unwrap());
+        assert!(kept.read_within(NEVER_REACHED).unwrap());
         back.join().unwrap();
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(&file, &file).unwrap();
@@ -172,10 +182,10 @@ mod tests {
         let held = File::options().read(true).share_mode(0).open(folder.join("kept.json")).unwrap();
         assert!(kept.try_read().is_err());
         let let_go = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(SOME_TRIES);
             drop(held);
         });
-        assert!(kept.read_within(Duration::from_secs(10)).unwrap());
+        assert!(kept.read_within(NEVER_REACHED).unwrap());
         let_go.join().unwrap();
         fs::remove_dir_all(folder).unwrap();
     }
