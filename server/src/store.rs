@@ -39,14 +39,15 @@ create table if not exists reports(
     named text, -- its errors with names, null while it waits for symbols
     problem text,
     passed_on integer not null default 0, -- to GlitchTip
-    -- Names it in its public issue. Random, as nobody may learn or guess the id from it
+    -- Names it in its public issue. Random, as nobody may learn or guess the id from it. 8 bytes: among
+    -- the 350,000 reports that fit in here, two alike have a chance of one in 300 million
     mark text not null default (lower(hex(randomblob(8))))
 );
 create index if not exists reports_by_day on reports(day);
 create index if not exists reports_by_problem on reports(problem);
 create index if not exists reports_waiting on reports(day) where named is null;
 create index if not exists reports_to_pass_on on reports(day) where passed_on = 0;
-create index if not exists reports_by_mark on reports(mark);
+create unique index if not exists reports_by_mark on reports(mark);
 create table if not exists deleted(id text primary key, day text not null) without rowid; -- because someone asked for it
 create table if not exists problems(
     id text primary key, app text not null, kind text not null, title text not null,
@@ -57,11 +58,13 @@ create table if not exists reported(
     problem text, version text, system text, n integer not null, primary key(problem, version, system)) without rowid;
 create table if not exists issues(
     repository text, about text, -- a problem's id, or 'written ' and the mark of a report that a person wrote
-    app text not null, number integer not null, opened text not null, body text not null,
+    app text not null,
+    number integer, -- null if two issues have the mark of the same report
+    opened text not null, body text not null,
     written integer not null, -- when, in seconds since 1970, as is the next
     closed integer, -- null while it is open
     settled integer not null, -- closed as not planned or as a double, so it stays closed
-    primary key(repository, about)) without rowid;
+    primary key(repository, about), unique(repository, number)) without rowid;
 ";
 
 /// For counts of a version that nobody announced. No release may have this name

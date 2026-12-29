@@ -165,9 +165,13 @@ async fn issue_page(State(private): State<Private>, Query(Asking { repository, n
         Ok(match told(db, &repository, number)? {
             Told::Here(id) => Redirect::to(&format!("/reports/{id}")).into_response(),
             Told::Gone => (StatusCode::NOT_FOUND, draw_gone(&repository, number).into_response_page()).into_response(),
-            Told::Unknown => {
-                (StatusCode::NOT_FOUND, format!("Say So knows of no issue {number} of its own in {repository}.")).into_response()
-            }
+            Told::Unknown => (
+                StatusCode::NOT_FOUND,
+                format!(
+                    "Say So can't tell what issue {number} in {repository} is about. It isn't one of its own, or its hidden line was removed or copied."
+                ),
+            )
+                .into_response(),
         })
     })
     .await

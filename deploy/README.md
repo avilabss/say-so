@@ -73,11 +73,14 @@ SAY_SO_GITHUB_KEY="-----BEGIN RSA PRIVATE KEY-----
 SAY_SO_GITHUB_ISSUES=example=me/example,other=me/other   # one repository for each app. It can be public, and apps can share it
 ```
 
-`docker compose up -d` applies it. Within five minutes each problem in your own code has an issue, at most 10 new ones a day for each app.
+`docker compose up -d` applies it. Every five minutes, each problem in your own code that has no issue gets one, at most 10 a day for each app.
+The rest wait for the next days, the most reported first.
 
 What people write themselves is on the dashboard only. After midnight UTC each such report gets an issue in the same repository, at most 5
 of those 10. It says that someone reported a problem, the version, the system and the day. Enter the issue's number on the dashboard, under
 "What people wrote", to read the text. Don't quote it in the issue: the app promises that only you read it.
+
+Each issue ends with a hidden line, `<!-- say-so ... -->`. Leave it as it is: after a restored backup, it alone tells what the issue is about.
 
 ## Backups
 
@@ -106,8 +109,9 @@ After that `docker compose up -d`. The users of GlitchTip are in the backup too.
 Only then add the lines for GitHub and run `docker compose up -d` again. Before that, a report that was deleted since the backup could get a
 public issue, which stays.
 
-The issues are read again, and known by a hidden line in each, `<!-- say-so ... -->`. Where someone took it out of an issue that was opened after the
-backup, another is opened. For an issue about a report that came after the backup, the dashboard has nothing to show.
+The issues are read again, and those from after the backup are known by their hidden line. Where someone took it out, another issue is opened. Where
+someone copied it into a second issue, the dashboard finds the report by neither number, and if two were exchanged, it shows the wrong one. For a
+report that came after the backup, it has nothing to show.
 
 ## When someone wants their report deleted
 

@@ -205,7 +205,8 @@ server compares its problems with the issues and corrects the difference, so a m
   [an app can't delete one](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue), so they could go neither after 90 days nor
   when someone asks. When the report is deleted, its issue stays, and the dashboard says for its number that the report is gone.
 - **The number is GitHub's own,** which it never gives twice and nobody can edit. One of ours could be given again after a restored backup,
-  and an old issue would lead to what someone else wrote. A random mark, hidden in the issue, tells the server which report it is about.
+  and an old issue would lead to what someone else wrote. A random mark, hidden in the issue, tells a
+  restored server which report it is about. If someone copied it into a second issue by then, neither leads to a report.
 
 ## Stores and law
 

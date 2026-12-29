@@ -1,6 +1,6 @@
 //! Keeps the issues on GitHub as the problems are. Every round compares all of them, so a missed one does no harm.
 use crate::messages::DAY;
-use crate::problems::{Known, Written};
+use crate::problems::{Found, Known, Written};
 use crate::receive::Receiver;
 use crate::settings::GitHub;
 use aws_lc_rs::{rand::SystemRandom, rsa::KeyPair, signature::RSA_PKCS1_SHA256};
@@ -38,6 +38,8 @@ pub struct Bridge {
     read: HashMap<String, i64>,
     /// GitHub asked to be left alone until then
     not_before: i64,
+    /// So that each begins with another repository
+    rounds: usize,
 }
 
 enum Trouble {
@@ -99,7 +101,7 @@ impl Bridge {
             _ => return Err(wrong(&"not RSA")),
         };
         let key = key.map_err(|error| wrong(&error))?;
-        Ok(Bridge { agent, settings, key, pause: PAUSE, author: None, read: HashMap::new(), not_before: 0 })
+        Ok(Bridge { agent, settings, key, pause: PAUSE, author: None, read: HashMap::new(), not_before: 0, rounds: 0 })
     }
 
     /// Everything once. Says what didn't work.
@@ -111,6 +113,11 @@ impl Bridge {
         let mut troubles = vec![];
         let mut changes = MOST_CHANGES_A_ROUND;
         let repositories: BTreeSet<String> = self.settings.issues.iter().map(|(_, repository)| repository.clone()).collect();
+        let mut repositories = Vec::from_iter(repositories);
+        // Another one first in each round, as the changes of hundreds of old issues in one can use up all of a round
+        let first = self.rounds % repositories.len().max(1);
+        repositories.rotate_left(first);
+        self.rounds = self.rounds.wrapping_add(1);
         let mut read = vec![];
         for repository in &repositories {
             match self.read_and_open(receiver, repository, now, &mut changes) {
@@ -122,14 +129,9 @@ impl Bridge {
                 }
             }
         }
-        // After every new one, and each repository with its share: those of hundreds of old issues could take up every round.
-        // What one doesn't need is for those after it, and what is left to change waits for the next round
-        for (i, (repository, token)) in read.iter().enumerate() {
-            let mut share = changes.div_ceil(read.len() - i);
-            changes -= share;
-            let written = self.write_changes(receiver, repository, token, seconds, &mut share);
-            changes += share;
-            if let Err(trouble) = written
+        // After every new one, for the same reason
+        for (repository, token) in &read {
+            if let Err(trouble) = self.write_changes(receiver, repository, token, seconds, &mut changes)
                 && self.note(trouble, repository, &mut troubles)
             {
                 break;
@@ -177,7 +179,7 @@ impl Bridge {
 
         let since = self.read.get(repository).copied().unwrap_or(0);
         self.read_issues(receiver, repository, &token.token, &author, since, now.unix_timestamp())?;
-        // A minute less, as their clock and ours can differ
+        // All that was read is kept, whatever fails below. A minute less, as their clock and ours can differ
         self.read.insert(repository.into(), now.unix_timestamp() - 60);
 
         let today = now.date().format(DAY)?;
@@ -201,8 +203,9 @@ impl Bridge {
         // Not in the loop's head, which would keep the store locked for all of the loop
         let issues = receiver.store().issues(repository)?;
         for issue in issues {
-            if *most == 0 || issue.closed && !issue.came_back {
-                continue;
+            let is_here = |(app, known): &(String, String)| *app == issue.app && known == repository;
+            if *most == 0 || issue.closed && !issue.came_back || !self.settings.issues.iter().any(is_here) {
+                continue; // The last if the app has moved to another repository
             }
             let Some(problem) = receiver.store().problem(&issue.about)? else { continue };
             let text = body(&problem, &receiver.store().seen(&problem.id)?);
@@ -236,30 +239,35 @@ impl Bridge {
         now: i64,
     ) -> Result<(), Trouble> {
         let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
+        let mut found = vec![];
         for page in 1.. {
             // By the day of opening, which never changes: one that is changed meanwhile would move, and another slip past us
             let address = format!(
                 "repos/{repository}/issues?state=all&sort=created&direction=asc&since={since}&per_page={PAGE}&page={page}"
             );
             let listed: Vec<Listed> = self.get(token, &address)?;
-            let store = receiver.store();
             for issue in &listed {
                 // Anyone can write our mark into an issue of their own
                 if issue.user.as_ref().is_none_or(|user| user.login != author) {
                     continue;
                 }
                 let body = issue.body.as_deref().unwrap_or_default();
-                if let Some((app, about)) = marked(body) {
-                    store.issue_opened(repository, about, app, issue.number, body, &day(&issue.created_at)?, now)?;
-                }
                 let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
-                let settled = matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate"));
-                store.issue_is(repository, issue.number, closed.map(OffsetDateTime::unix_timestamp), settled)?;
+                found.push(Found {
+                    about: marked(body).map(|(app, about)| (app.into(), about.into())),
+                    number: issue.number,
+                    body: body.into(),
+                    day: day(&issue.created_at)?,
+                    closed: closed.map(OffsetDateTime::unix_timestamp),
+                    settled: matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate")),
+                });
             }
             if listed.len() < PAGE {
                 break;
             }
         }
+        // Only now, as two on different pages can have the same mark
+        receiver.store().issues_found(repository, &found, now)?;
         Ok(())
     }
 
@@ -311,15 +319,16 @@ struct Visit<'a> {
 
 impl Visit<'_> {
     fn open_new(&mut self, app: &str) -> Result<(), Trouble> {
-        let left = self.left(app, false)?;
-        let problems = self.receiver.store().without_issue(app, self.repository, left)?;
         let begun = self.today.clone();
-        for problem in problems {
-            if self.today != begun {
-                break; // Midnight has passed, and on the new day it is first the turn of what people wrote
-            }
+        // After midnight it is first the turn of what people wrote, in the next round
+        while self.today == begun && self.left(app, false)? > 0 {
+            // One at a time, and nobody can delete its reports until it is known to have an issue
+            let alone = self.receiver.delivery();
+            let Some(problem) = self.receiver.store().without_issue(app, self.repository)? else { break };
             let text = body(&problem, &self.receiver.store().seen(&problem.id)?);
             self.open(app, &problem.id, &title(&problem.title), &text)?;
+            drop(alone);
+            sleep(self.bridge.pause);
         }
         Ok(())
     }
@@ -327,11 +336,13 @@ impl Visit<'_> {
     /// One for each report that a person wrote, so that it isn't forgotten on the dashboard. Only once its day is over: GitHub shows
     /// the minute at which an issue was opened, and that would tell when somebody wrote to us.
     fn open_written(&mut self, app: &str) -> Result<(), Trouble> {
-        let left = self.left(app, true)?;
-        let reports = self.receiver.store().written_without_issue(app, self.repository, &self.today, left)?;
-        for report in reports {
+        while self.left(app, true)? > 0 {
+            let alone = self.receiver.delivery(); // As with problems
+            let Some(report) = self.receiver.store().written_without_issue(app, &self.today)? else { break };
             let title = format!("Someone had a problem with {} on {}", report.version, report.system);
             self.open(app, &format!("written {}", report.mark), &title, &written_body(app, &report))?;
+            drop(alone);
+            sleep(self.bridge.pause);
         }
         Ok(())
     }
@@ -350,7 +361,6 @@ impl Visit<'_> {
         let opened: Opened = self.bridge.post(self.token, &format!("repos/{}/issues", self.repository), &issue)?;
         self.today = day(&opened.created_at)?;
         self.receiver.store().issue_opened(self.repository, about, app, opened.number, text, &self.today, self.now)?;
-        sleep(self.bridge.pause);
         Ok(())
     }
 }
@@ -388,6 +398,7 @@ fn mark(app: &str, about: &str) -> String {
     format!("<!-- say-so {app} {about} -->")
 }
 
+/// The last, as ours is at the end, and a function's name before it could look like one
 fn marked(body: &str) -> Option<(&str, &str)> {
     body.rsplit_once("<!-- say-so ")?.1.split_once(" -->")?.0.split_once(' ')
 }
@@ -458,6 +469,10 @@ mod tests {
         /// Opens the next issue, but the answer gets lost
         loses_answer: bool,
         writes: usize,
+        /// Someone deletes this report while the next issue is opened
+        deletes: Option<(Arc<Receiver>, String)>,
+        /// That had to wait for the issue
+        deleting_waited: bool,
         /// Answers this once instead
         refuses: Option<(StatusCode, &'static str)>,
     }
@@ -504,6 +519,11 @@ mod tests {
             }
             ("POST", ["repos", _, name, "issues"]) => {
                 there.writes += 1;
+                if let Some((receiver, id)) = there.deletes.take() {
+                    let deleting = std::thread::spawn(move || receiver.forget(&id).unwrap());
+                    sleep(Duration::from_millis(200));
+                    there.deleting_waited = !deleting.is_finished();
+                }
                 let number = there.issues.len() + 1;
                 let mut issue = json!({ "in": name, "number": number, "user": { "login": "say-so[bot]" }, "state": "open", "closed_at": null,
                             "created_at": format!("{}T10:00:00Z", there.today) });
@@ -801,6 +821,93 @@ mod tests {
     }
 
     #[test]
+    fn midnight_while_the_written_ones_are_opened_leaves_them_their_share() {
+        let mut trial = Trial::new();
+        for i in 0..30 {
+            trial.report(&format!("example::crash{i}"), "1.4.0");
+        }
+        trial.write("2026-12-27", "Hi");
+        (0..7).for_each(|_| _ = trial.write("2026-12-28", "Hi"));
+        trial.there.lock().unwrap().today = "2026-12-29";
+        trial.round(datetime!(2026-12-28 23:59:59 UTC)).unwrap();
+        assert_eq!((trial.writes(), trial.receiver.store().opened("example", "2026-12-29").unwrap().written), (10, 5));
+    }
+
+    #[test]
+    fn what_was_deleted_gets_no_issue_any_more() {
+        let mut trial = Trial::new();
+        trial.write("2026-12-27", "one");
+        let second = trial.write("2026-12-27", "two");
+        trial.bridge.pause = Duration::from_millis(300); // In which the deletion gets its turn
+        trial.there.lock().unwrap().deletes = Some((trial.receiver.clone(), second));
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.writes(), 1);
+        assert!(trial.there.lock().unwrap().deleting_waited, "or it could be the one that is on its way");
+    }
+
+    #[test]
+    fn a_copied_mark_leads_nowhere_rather_than_to_someone_elses_words() {
+        let mut trial = Trial::new();
+        let first = trial.write("2026-12-27", "one");
+        let second = trial.write("2026-12-27", "two");
+        trial.round(NOW).unwrap();
+        let copy = trial.issue(2)["body"].clone();
+        trial.there.lock().unwrap().issues[0]["body"] = copy;
+        trial.restart();
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.find(1), trial.find(2)), (Some(first.clone()), Some(second)), "we know better");
+        // A restored backup doesn't
+        trial.receiver.store().db.execute("delete from issues", []).unwrap();
+        trial.restart();
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.find(1), trial.find(2), trial.find(3)), (None, None, Some(first)));
+    }
+
+    #[test]
+    fn an_issue_has_one_report_also_if_its_text_names_another() {
+        let mut trial = Trial::new();
+        let first = trial.write("2026-12-27", "one");
+        let second = trial.write("2026-12-27", "two");
+        trial.round(NOW).unwrap();
+        // The backup knows the first issue only, whose text now says it is about the second report
+        trial.receiver.store().db.execute("delete from issues where number = 2", []).unwrap();
+        {
+            let mut there = trial.there.lock().unwrap();
+            there.issues[0]["body"] = there.issues[1]["body"].clone();
+            there.issues[1]["body"] = "".into();
+        }
+        trial.restart();
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.find(1), trial.find(2), trial.find(3)), (Some(first), None, Some(second)));
+    }
+
+    #[test]
+    fn a_repository_that_was_made_anew_counts_from_one_again() {
+        let mut trial = Trial::new();
+        trial.write("2026-12-26", "one");
+        trial.round(NOW).unwrap();
+        trial.there.lock().unwrap().issues.clear();
+        let second = trial.write("2026-12-27", "two");
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.find(1), Some(second));
+    }
+
+    #[test]
+    fn an_app_that_moves_to_another_repository_leaves_its_issues_alone() {
+        let mut trial = Trial::new();
+        trial.bridge.settings.issues.push(("other".into(), "me/example".into()));
+        trial.write("2026-12-27", "Hi");
+        trial.report("example::crash", "1.4.0");
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.writes(), 2);
+        trial.bridge.settings.issues[0].1 = "me/other".into();
+        trial.report("example::crash", "1.4.0");
+        trial.round(NOW + HOUR * 2).unwrap();
+        assert_eq!(trial.writes(), 1, "the crash is still there, so it has an issue in the new one too");
+        assert_eq!((&trial.issue(3)["in"], &trial.issue(3)["title"]), (&json!("other"), &json!("fault in example::crash")));
+    }
+
+    #[test]
     fn the_changes_of_one_repository_leave_room_for_the_next() {
         let mut trial = Trial::new();
         trial.bridge.settings.issues.push(("other".into(), "me/other".into()));
@@ -820,11 +927,15 @@ mod tests {
         everything(&mut trial);
         trial.write("2026-12-27", "Hi");
         trial.round(NOW + HOUR * 24 * 3 + HOUR * 2).unwrap();
-        assert_eq!(trial.writes(), 1 + 15 + 1, "the new one, half of the 29 that are left, and the only one in the other");
-        assert_eq!(trial.issue(42)["title"], "Someone had a problem with 1.4.0 on ios");
+        assert_eq!(trial.writes(), MOST_CHANGES_A_ROUND);
+        assert_eq!(trial.issue(42)["title"], "Someone had a problem with 1.4.0 on ios", "new ones come before any change");
+        // By then the first repository has more than a round's changes again
+        everything(&mut trial);
+        trial.round(NOW + HOUR * 24 * 3 + HOUR * 4).unwrap();
+        assert_eq!(trial.writes(), MOST_CHANGES_A_ROUND);
         let changed =
             trial.there.lock().unwrap().issues.iter().filter(|issue| issue["in"] == "other").cloned().collect::<Vec<_>>();
-        assert!(changed[0]["body"].as_str().unwrap().contains("**2 reports**"));
+        assert!(changed[0]["body"].as_str().unwrap().contains("**3 reports**"));
     }
 
     #[test]

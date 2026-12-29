@@ -2,6 +2,7 @@
 use crate::names::Problem;
 use crate::store::{MOST_REPORT_BYTES, Store};
 use rusqlite::{OptionalExtension, Result, Row, params};
+use std::collections::HashMap;
 
 /// A report on its way from the app to a problem
 pub struct Kept {
@@ -63,7 +64,20 @@ pub struct Opened {
     pub written: i64,
 }
 
+/// An issue of ours, as GitHub has it
+pub struct Found {
+    /// The app, and what about it. None if someone took our mark out
+    pub about: Option<(String, String)>,
+    pub number: i64,
+    pub body: String,
+    /// On which it was opened
+    pub day: String,
+    pub closed: Option<i64>,
+    pub settled: bool,
+}
+
 pub struct Issue {
+    pub app: String,
     pub about: String,
     pub number: i64,
     pub body: String,
@@ -155,28 +169,27 @@ impl Store {
             .collect()
     }
 
-    /// Problems of an app that could have an issue in this repository and have none, the most reported first.
-    pub fn without_issue(&self, app: &str, repository: &str, most: i64) -> Result<Vec<Known>> {
+    /// The most reported problem of an app that could have an issue in this repository and has none
+    pub fn without_issue(&self, app: &str, repository: &str) -> Result<Option<Known>> {
         let sql = format!(
             "select {} from problems where app = ?1 and named
-             and not exists(select 1 from issues where repository = ?2 and about = problems.id) order by n desc, id limit ?3",
+             and not exists(select 1 from issues where repository = ?2 and about = problems.id) order by n desc, id limit 1",
             Known::COLUMNS
         );
-        self.db.prepare_cached(&sql)?.query_map(params![app, repository, most], Known::from)?.collect()
+        self.db.prepare_cached(&sql)?.query_row([app, repository], Known::from).optional()
     }
 
-    /// Reports that a person wrote before today and that have no issue in this repository, oldest first
-    pub fn written_without_issue(&self, app: &str, repository: &str, today: &str, most: i64) -> Result<Vec<Written>> {
+    /// The oldest report that a person wrote before today and that has no issue. One in a repository that the app had before counts
+    pub fn written_without_issue(&self, app: &str, today: &str) -> Result<Option<Written>> {
         self.db
             .prepare_cached(
-                "select mark, version, body ->> 'system', day from reports where kind = 'problem' and app = ?1 and day < ?3
-                 and not exists(select 1 from issues where repository = ?2 and about = 'written ' || mark)
-                 order by day, row limit ?4",
+                "select mark, version, body ->> 'system', day from reports where kind = 'problem' and app = ? and day < ?
+                 and not exists(select 1 from issues where about = 'written ' || mark) order by day, row limit 1",
             )?
-            .query_map(params![app, repository, today, most], |row| {
+            .query_row([app, today], |row| {
                 Ok(Written { mark: row.get(0)?, version: row.get(1)?, system: row.get(2)?, day: row.get(3)? })
-            })?
-            .collect()
+            })
+            .optional()
     }
 
     /// How many issues were opened for an app on a day
@@ -189,25 +202,26 @@ impl Store {
     pub fn issues(&self, repository: &str) -> Result<Vec<Issue>> {
         self.db
             .prepare_cached(
-                "select about, number, body, written, closed is not null, not settled and exists(
+                "select app, about, number, body, written, closed is not null, not settled and exists(
                      select 1 from reported join versions using(version)
                      where problem = about and versions.app = issues.app and announced > closed)
                  from issues where repository = ? and exists(select 1 from problems where id = about) order by written",
             )?
             .query_map([repository], |row| {
                 Ok(Issue {
-                    about: row.get(0)?,
-                    number: row.get(1)?,
-                    body: row.get(2)?,
-                    written: row.get(3)?,
-                    closed: row.get(4)?,
-                    came_back: row.get(5)?,
+                    app: row.get(0)?,
+                    about: row.get(1)?,
+                    number: row.get(2)?,
+                    body: row.get(3)?,
+                    written: row.get(4)?,
+                    closed: row.get(5)?,
+                    came_back: row.get(6)?,
                 })
             })?
             .collect()
     }
 
-    /// We opened an issue, on this day by GitHub's clock.
+    /// We opened an issue, on this day by GitHub's clock. If we knew another by its number, that was in a repository that is gone.
     #[allow(clippy::too_many_arguments)]
     pub fn issue_opened(
         &self,
@@ -220,10 +234,29 @@ impl Store {
         now: i64,
     ) -> Result<()> {
         self.db.execute(
-            "insert or ignore into issues values(?, ?, ?, ?, ?, ?, ?, null, 0)",
+            "insert or replace into issues values(?, ?, ?, ?, ?, ?, ?, null, 0)",
             params![repository, about, app, number, day, body, now],
         )?;
         Ok(())
+    }
+
+    /// What a repository has. What we know already stays: that is from GitHub's answer when we opened it, and not from a text that can
+    /// be edited since. If two have the mark of the same report, someone copied it, and nobody knows which of them it is.
+    pub fn issues_found(&self, repository: &str, found: &[Found], now: i64) -> Result<()> {
+        let mut marks = HashMap::new();
+        found.iter().flat_map(|issue| &issue.about).for_each(|(_, about)| *marks.entry(about).or_insert(0) += 1);
+        let tx = self.db.unchecked_transaction()?;
+        for issue in found {
+            if let Some((app, about)) = &issue.about {
+                let number = (marks[about] == 1 || !about.starts_with("written ")).then_some(issue.number);
+                self.db.execute(
+                    "insert or ignore into issues values(?, ?, ?, ?, ?, ?, ?, null, 0)",
+                    params![repository, about, app, number, issue.day, issue.body, now],
+                )?;
+            }
+            self.issue_is(repository, issue.number, issue.closed, issue.settled)?;
+        }
+        tx.commit()
     }
 
     /// We wrote an issue's text, and it is open.

@@ -18,7 +18,7 @@ pub struct Receiver {
     today: fn() -> Date,
     /// What doesn't work now, by whom it is about. For the dashboard, as nobody reads a log
     troubles: Mutex<BTreeMap<&'static str, String>>,
-    /// Held while a report is on its way to GlitchTip, so that nobody deletes it here just before it arrives there
+    /// Held while a report is on its way to GlitchTip or gets an issue, so that nobody deletes it here just before it arrives there
     delivery: Mutex<()>,
 }
 

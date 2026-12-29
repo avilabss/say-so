@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(number(&receiver, "select count(*) from problems"), 0);
         work.round(TODAY + Duration::days(7)).unwrap();
         assert_eq!(number(&receiver, "select count(*) from problems where not named"), 1);
-        assert!(receiver.store().without_issue("example", "me/example", 10).unwrap().is_empty());
+        assert!(receiver.store().without_issue("example", "me/example").unwrap().is_none());
     }
 
     #[test]

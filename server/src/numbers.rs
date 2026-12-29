@@ -173,7 +173,8 @@ impl Asked<'_> {
         self.list(
             "select problems.id, problems.app, title, stack, stack_version, count(*) as now, max(reports.day),
                  (select group_concat(distinct version) from reported where problem = problems.id),
-                 (select repository || '/issues/' || number from issues where about = problems.id)
+                 -- The newest, as the app may have had another repository before
+                 (select repository || '/issues/' || number from issues where about = problems.id order by opened desc limit 1)
              from problems join reports on problem = problems.id
              where day >= :from and (:app is null or problems.app = :app) group by problems.id order by now desc, 7 desc limit 30",
             |row| {
@@ -260,7 +261,7 @@ pub enum Told {
     /// The report with this `id`, or the newest of its problem
     Here(String),
     Gone,
-    /// None of ours, or not read yet after a restored backup
+    /// None of ours, not read yet after a restored backup, or one of several with the same mark
     Unknown,
 }
 
