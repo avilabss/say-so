@@ -157,24 +157,27 @@ impl Reports {
     /// What the person had chosen when the app crashed or hung in this second, for MetricKit, which doesn't say in which start.
     /// `this` is the start that hears of it, so not that one. None if it is from before this installation.
     ///
-    /// Only our mark is certain, for one record, and if that is `alone` in telling of a crash around then. By the time alone it could be another start, if the clock was put back in between. Then a "Never" in any
-    /// of them counts, and an "Always" isn't enough to send it without a question.
+    /// Only our mark is certain, and only for one record, if it `is_alone` in telling of a crash around then. By the time it could also be
+    /// another start's, if the clock was put back in between. Then a "Never" in any of them counts, and an "Always" isn't enough to send
+    /// it without a question.
     #[cfg(any(target_vendor = "apple", test))]
     pub fn recorded(&mut self, second: i64, is_hang: bool, is_alone: bool, this: &str) -> Option<Reporting> {
         // The record is made after the mark, so its second can be the next one
-        let is_marked = |start: &&mut Start| start.marked_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
+        let is_then = |at: Option<i64>| at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
         let mut others: Vec<_> = self.starts.iter_mut().rev().filter(|start| start.id != this).collect();
-        if !is_hang && let Some(i) = others.iter().position(is_marked) {
+        if !is_hang && let Some(i) = others.iter().position(|start| is_then(start.marked_at)) {
             others[i].marked_at = None;
             if is_alone {
                 return Some(others[i].choice);
             }
         }
         let least = others.iter().map(|start| start.least).fold(Reporting::Ask, Reporting::least);
+        // Told again, or with others. Another start may only have been a quick look
+        let is_known = others.iter().any(|start| is_then(start.crashed_at));
         let latest = second * 1000 + 999; // A start is before its crash
         match others.iter_mut().find(|start| start.at <= latest) {
             // Where there was no stack left to mark it on
-            Some(start) if !is_hang => _ = start.crashed_at.get_or_insert(latest),
+            Some(start) if !is_hang && !is_known => start.crashed_at = Some(latest),
             None if latest < self.seen => return None,
             _ => {}
         }
@@ -470,6 +473,12 @@ mod tests {
         let mut reports = started(&[-1000, 700, 1200]);
         reports.marked(second + 200);
         reports.recorded(NOW, false, true, "c");
+        assert_eq!(failed(&reports), [true, false, false]);
+        // Told together with another crash, and once more
+        let mut reports = started(&[-1000, 700, 1200]);
+        reports.marked(second + 200);
+        reports.recorded(NOW, false, false, "c");
+        reports.recorded(NOW, false, false, "c");
         assert_eq!(failed(&reports), [true, false, false]);
         // Without a mark, and told at once in the next start
         let mut reports = started(&[200, 700]);

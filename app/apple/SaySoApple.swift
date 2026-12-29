@@ -133,11 +133,11 @@ private final class Records: NSObject, MXMetricManagerSubscriber {
     private func report(_ record: MXDiagnostic, _ tree: MXCallStackTree, _ what: String, _ at: Date, _ isAlone: Bool) {
         // Such as "iPhone OS 27.2 (24C55)"
         let system = record.metaData.osVersion.split(separator: " ").first { $0.first?.isNumber == true }
-        saySo.recorded(
-            recorded: Recorded(
-                at: Int64(at.timeIntervalSince1970), version: record.applicationVersion,
-                build: record.metaData.applicationBuildVersion, systemVersion: String(system ?? ""), what: what,
-                stack: stack(in: tree, isHang: what == "hang"), isAlone: isAlone))
+        let recorded = Recorded(
+            at: Int64(at.timeIntervalSince1970), version: record.applicationVersion,
+            build: record.metaData.applicationBuildVersion, systemVersion: String(system ?? ""), what: what,
+            stack: stack(in: tree, isHang: what == "hang"))
+        isAlone ? saySo.recordedAlone(recorded: recorded) : saySo.recorded(recorded: recorded)
     }
 
     /// Of the thread that crashed or hung, from where it stopped.

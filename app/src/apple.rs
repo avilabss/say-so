@@ -23,8 +23,6 @@ pub struct Recorded {
     pub what: String,
     /// Starts where it stopped
     pub stack: Vec<Offset>,
-    /// The system told of no other crash around then
-    pub is_alone: bool,
 }
 
 /// A place in a program file
@@ -40,6 +38,18 @@ pub struct Offset {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl SaySo {
     pub fn recorded(self: Arc<Self>, recorded: Recorded) {
+        self.take(recorded, false);
+    }
+
+    /// If the system told of no other crash within two seconds. Only then can it be known whose crash it is, and so be sent without a
+    /// question after "Always".
+    pub fn recorded_alone(self: Arc<Self>, recorded: Recorded) {
+        self.take(recorded, true);
+    }
+}
+
+impl SaySo {
+    fn take(self: Arc<Self>, recorded: Recorded, is_alone: bool) {
         let mut crash = Crash { source: "metrickit".into(), kind: kind_of(&recorded.what), ..Default::default() };
         watch_files();
         let mut place = |place: Offset| {
@@ -57,7 +67,7 @@ impl SaySo {
         let message = self.message(origin, recorded.at, crash);
         let _ = self.reports.change(|reports| {
             let is_hang = message.kind == "hang";
-            if let Some(choice) = reports.recorded(recorded.at, is_hang, recorded.is_alone, &self.this) {
+            if let Some(choice) = reports.recorded(recorded.at, is_hang, is_alone, &self.this) {
                 reports.add(message, recorded.at * 1000, choice);
             }
         });
