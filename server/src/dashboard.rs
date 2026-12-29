@@ -1,17 +1,22 @@
 //! The private side: the numbers as a page, and where a release is announced. Has no login, so it must only be reachable
 //! from a network you trust.
-use crate::messages::{DAY, Step, is_name, is_version};
-use crate::numbers::{Asked, Feature, Sum, Used, all_apps};
+use crate::messages::{DAY, Report, Step, is_name, is_version};
+use crate::names::{Named, Origin, line};
+use crate::numbers::{Asked, Feature, Kept, Shown, Sum, Used, all_apps, newest_of, report};
 use crate::receive::Receiver;
 use crate::store::OTHER;
+use crate::symbols::{Symbols, Useless};
 use axum::extract::{Path, Query, State};
-use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, http::StatusCode, http::header, routing::get, routing::put};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::{Json, Router, body::Body, http::StatusCode, http::header, routing::get, routing::put};
+use http_body_util::BodyExt;
 use maud::{DOCTYPE, Html, html};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
-use std::{collections::BTreeMap, collections::HashMap, path::PathBuf, sync::Arc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{collections::BTreeMap, collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use time::{Date, Duration, OffsetDateTime};
+use tokio::sync::Mutex;
 
 const PERIODS: [(i64, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "Year")];
 
@@ -19,13 +24,20 @@ const PERIODS: [(i64, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "Year
 struct Private {
     receiver: Arc<Receiver>,
     file: Arc<PathBuf>,
+    symbols: Arc<Symbols>,
+    uploads: Arc<AtomicU64>,
+    /// Reading symbols takes much memory, so one file at a time
+    reading: Arc<Mutex<()>>,
 }
 
-pub fn router(receiver: Arc<Receiver>, file: PathBuf) -> Router {
+pub fn router(receiver: Arc<Receiver>, file: PathBuf, symbols: Arc<Symbols>, uploads: Arc<AtomicU64>) -> Router {
     Router::new()
         .route("/", get(page))
+        .route("/problems/{id}", get(problem_page))
+        .route("/reports/{id}", get(report_page).delete(forget))
         .route("/releases/{app}/{version}", put(announce))
-        .with_state(Private { receiver, file: Arc::new(file) })
+        .route("/symbols/{app}/{version}/{build}", put(add_symbols))
+        .with_state(Private { receiver, file: Arc::new(file), symbols, uploads, reading: Default::default() })
 }
 
 #[derive(Deserialize)]
@@ -49,6 +61,53 @@ async fn announce(
     }
 }
 
+/// Takes the file as it is, `curl -T`. A web page can't send that to here either.
+async fn add_symbols(
+    State(private): State<Private>,
+    Path((app, version, build)): Path<(String, String, String)>,
+    mut body: Body,
+) -> Response {
+    if !is_name(&app) || !is_version(&version) || !is_version(&build) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let unwritten = |error: std::io::Error| {
+        eprintln!("symbols: {error}");
+        (StatusCode::INSUFFICIENT_STORAGE, error.to_string()).into_response()
+    };
+    let mut draft = match private.symbols.draft() {
+        Ok(draft) => draft,
+        Err(error) => return unwritten(error),
+    };
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else { return StatusCode::BAD_REQUEST.into_response() };
+        if let Some(Err(error)) = frame.data_ref().map(|part| draft.write_all(part)) {
+            return unwritten(error);
+        }
+    }
+    let _one_at_a_time = private.reading.lock().await;
+    let symbols = private.symbols.clone();
+    let added = tokio::task::spawn_blocking(move || symbols.add(draft.path(), &app, &version, &build));
+    match added.await {
+        Ok(Ok(added)) => {
+            private.uploads.fetch_add(1, Ordering::Release);
+            (StatusCode::CREATED, added.join("\n") + "\n").into_response()
+        }
+        Ok(Err(Useless::Broken(why))) => (StatusCode::UNPROCESSABLE_ENTITY, why + "\n").into_response(),
+        Ok(Err(Useless::Disk(error))) => unwritten(error),
+        // Readers of such old and large formats can stumble over a damaged file
+        Err(_) => (StatusCode::UNPROCESSABLE_ENTITY, "the file can't be read\n").into_response(),
+    }
+}
+
+/// For someone who tells us the number of their report. GlitchTip has its own copy: deploy/forget.sh does both.
+async fn forget(State(private): State<Private>, Path(id): Path<String>) -> Response {
+    match private.receiver.store().forget(&id) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => broken(error),
+    }
+}
+
 #[derive(Deserialize)]
 struct Choice {
     app: Option<String>,
@@ -56,17 +115,49 @@ struct Choice {
 }
 
 async fn page(State(private): State<Private>, Query(choice): Query<Choice>) -> Response {
+    let troubles = private.receiver.troubles();
+    drawn(private, move |db, symbols| {
+        Ok(draw(db, symbols, &troubles, choice, OffsetDateTime::now_utc().date())?.into_response_page())
+    })
+    .await
+}
+
+async fn problem_page(State(private): State<Private>, Path(id): Path<String>) -> Response {
+    drawn(private, move |db, _| {
+        Ok(newest_of(db, &id)?
+            .map_or(StatusCode::NOT_FOUND.into_response(), |id| Redirect::to(&format!("/reports/{id}")).into_response()))
+    })
+    .await
+}
+
+async fn report_page(State(private): State<Private>, Path(id): Path<String>) -> Response {
+    drawn(private, move |db, symbols| {
+        let gone = || (StatusCode::NOT_FOUND, "This report isn't here, or no longer.").into_response();
+        Ok(report(db, &id)?.map_or_else(gone, |shown| draw_report(symbols, &shown).into_response_page()))
+    })
+    .await
+}
+
+/// Draws with a connection of its own, so that a long look at the numbers never holds up what comes in.
+async fn drawn(
+    private: Private,
+    draw: impl FnOnce(&Connection, &Symbols) -> rusqlite::Result<Response> + Send + 'static,
+) -> Response {
     let drawn = tokio::task::spawn_blocking(move || {
-        // A connection of its own, so that a long look at the numbers never holds up what comes in
         let db = Connection::open_with_flags(&*private.file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        draw(&db, choice, OffsetDateTime::now_utc().date())
+        draw(&db, &private.symbols)
     });
-    match drawn.await.expect("drawing doesn't panic") {
-        Ok(page) => {
-            let only_ours = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'";
-            ([(header::CONTENT_SECURITY_POLICY, only_ours)], axum::response::Html(page.into_string())).into_response()
-        }
-        Err(error) => broken(error),
+    drawn.await.expect("drawing doesn't panic").unwrap_or_else(broken)
+}
+
+trait Page {
+    fn into_response_page(self) -> Response;
+}
+
+impl Page for Html {
+    fn into_response_page(self) -> Response {
+        let only_ours = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'";
+        ([(header::CONTENT_SECURITY_POLICY, only_ours)], axum::response::Html(self.into_string())).into_response()
     }
 }
 
@@ -75,7 +166,30 @@ fn broken(error: rusqlite::Error) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
 }
 
-fn draw(db: &Connection, choice: Choice, today: Date) -> rusqlite::Result<Html> {
+/// The page around everything
+fn sheet(title: &str, content: Html) -> Html {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="color-scheme" content="light dark";
+                title { (title) " · Say So" }
+                style { (Html::from_already_escaped_const(include_str!("dashboard.css"))) }
+            }
+            body { (content) }
+        }
+    }
+}
+
+fn draw(
+    db: &Connection,
+    symbols: &Symbols,
+    troubles: &BTreeMap<&str, String>,
+    choice: Choice,
+    today: Date,
+) -> rusqlite::Result<Html> {
     let apps = all_apps(db)?;
     let app = choice.app.filter(|app| apps.contains(app));
     let period = choice.days.filter(|days| PERIODS.iter().any(|(known, _)| known == days)).unwrap_or(30);
@@ -95,95 +209,163 @@ fn draw(db: &Connection, choice: Choice, today: Date) -> rusqlite::Result<Html> 
     let doubtful = asked.doubtful_days()?;
     let doubts = asked.doubts()?;
     let reports = asked.reports()?;
+    let (problems, notes, nameless) = (asked.problems()?, asked.notes()?, asked.without_names()?);
     let link = |app: Option<&str>, days: i64| match app {
         Some(app) => format!("?app={app}&days={days}"),
         None => format!("?days={days}"),
     };
 
-    Ok(html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="color-scheme" content="light dark";
-                title { (app.as_deref().unwrap_or("All apps")) " · Say So" }
-                style { (Html::from_already_escaped_const(include_str!("dashboard.css"))) }
-            }
-            body {
-                header {
-                    h1 { (app.as_deref().unwrap_or("All apps")) }
-                    nav aria-label="App" {
-                        a href=(link(None, period)) aria-current=[app.is_none().then_some("page")] { "All" }
-                        @for each in &apps {
-                            a href=(link(Some(each), period)) aria-current=[(app.as_ref() == Some(each)).then_some("page")] { (each) }
+    Ok(sheet(
+        app.as_deref().unwrap_or("All apps"),
+        html! {
+                    header {
+                        h1 { (app.as_deref().unwrap_or("All apps")) }
+                        nav aria-label="App" {
+                            a href=(link(None, period)) aria-current=[app.is_none().then_some("page")] { "All" }
+                            @for each in &apps {
+                                a href=(link(Some(each), period)) aria-current=[(app.as_ref() == Some(each)).then_some("page")] { (each) }
+                            }
+                        }
+                        nav aria-label="Period" {
+                            @for (days, name) in PERIODS {
+                                a href=(link(app.as_deref(), days)) aria-current=[(days == period).then_some("page")] { (name) }
+                            }
                         }
                     }
-                    nav aria-label="Period" {
-                        @for (days, name) in PERIODS {
-                            a href=(link(app.as_deref(), days)) aria-current=[(days == period).then_some("page")] { (name) }
+                    main {
+                        @for (what, why) in troubles { p.trouble.wide { b { (what) } " " (why) } }
+                        @if apps.is_empty() {
+                            p.wide { "No app is known yet. Announce a release first: deploy/README.md says how." }
                         }
-                    }
-                }
-                main {
-                    @if apps.is_empty() {
-                        p.wide { "No app is known yet. Announce a release first: deploy/README.md says how." }
-                    }
-                    section.figures.wide {
-                        (figure("Yesterday", yesterday.all, "used it"))
-                        (figure("This week", find(&weeks, &monday).all, "since Monday"))
-                        (figure("This month", find(&months, &month).all, "since the 1st"))
-                        (figure("New this month", find(&months, &month).new, "first time ever"))
-                    }
-                    section.wide {
-                        h2 { "Each day" }
-                        (chart(&days, &doubtful))
-                        p.legend { span.new {} "New" span.back {} "Returning"
-                            @if !doubtful.is_empty() { span.odd {} "Over a fifth is doubtful, see below" } }
-                    }
-                    section { h2 { "Each week" } (chart(&weeks, &BTreeMap::new())) p.note { "By the Monday it begins with" } }
-                    section { h2 { "Each month" } (chart(&months, &BTreeMap::new())) }
-                    @if app.is_none() { section { h2 { "Apps" } (table("App", &asked.apps()?)) } }
-                    section { h2 { "Versions" } (table("Version", &asked.versions()?)) }
-                    section { h2 { "Systems" } (table("System", &asked.systems()?)) }
-                    @if app.is_some() { section.wide { h2 { "Features" } (features(&asked.features()?)) } }
-                    section.wide {
-                        h2 { "Reports" }
-                        @if reports.is_empty() { p.note { "None in this period." } } @else {
-                            p.kinds { @for kind in &reports { span { b { (number(kind.all.most)) } " " (kind.label) } } }
-                            @for report in asked.newest_reports()? {
+                        section.figures.wide {
+                            (figure("Yesterday", yesterday.all, "used it"))
+                            (figure("This week", find(&weeks, &monday).all, "since Monday"))
+                            (figure("This month", find(&months, &month).all, "since the 1st"))
+                            (figure("New this month", find(&months, &month).new, "first time ever"))
+                        }
+                        section.wide {
+                            h2 { "Each day" }
+                            (chart(&days, &doubtful))
+                            p.legend { span.new {} "New" span.back {} "Returning"
+                                @if !doubtful.is_empty() { span.odd {} "Over a fifth is doubtful, see below" } }
+                        }
+                        section { h2 { "Each week" } (chart(&weeks, &BTreeMap::new())) p.note { "By the Monday it begins with" } }
+                        section { h2 { "Each month" } (chart(&months, &BTreeMap::new())) }
+                        @if app.is_none() { section { h2 { "Apps" } (table("App", &asked.apps()?)) } }
+                        section { h2 { "Versions" } (table("Version", &asked.versions()?)) }
+                        section { h2 { "Systems" } (table("System", &asked.systems()?)) }
+                        @if app.is_some() { section.wide { h2 { "Features" } (features(&asked.features()?)) } }
+                        section.wide {
+                            h2 { "Problems" }
+                            @if reports.is_empty() { p.note { "No reports in this period." } } @else {
+                                p.kinds { @for kind in &reports { span { b { (number(kind.all.most)) } " " (kind.label) } } }
+                            }
+                            @for problem in &problems {
                                 details {
-                                    summary { span { (report.kind) } " " (report.app) " " (report.version) time { (report.day) } }
-                                    pre { (pretty(&report.body)) }
+                                    summary { span { (number(problem.n)) } " " (problem.title) time { (problem.last) } }
+                                    p.note {
+                                        (problem.app) " " (problem.versions.replace(',', ", ")) " · "
+                                        a href=(format!("/problems/{}", problem.id)) { "Newest report" }
+                                        @if let Some(issue) = &problem.issue { " · " a href=(format!("https://github.com/{issue}")) { "Issue" } }
+                                    " · as in " (problem.stack_version) ":"
+                                    }
+                                    pre { (problem.stack) }
+                                }
+                            }
+                        }
+                        @if !nameless.is_empty() {
+                            section.wide {
+                                h2 { "Waiting for symbols" }
+                                p.note { "Nothing in these is known as our own code. Upload what their build kept, or they go on without names after a week." }
+                                @for report in &nameless { (listed(report, html! { (missing(symbols, &report.body)) })) }
+                            }
+                        }
+                        @if !notes.is_empty() {
+                            section.wide {
+                                h2 { "What people wrote" }
+                                @for report in &notes { (listed(report, html! { (note(&report.body)) })) }
+                            }
+                        }
+                        section.wide {
+                            h2 { "What to doubt" }
+                            p.note {
+                                "Anyone can send a message that looks like an app's, so take these numbers as good estimates. They count installations, not
+                                people. A range means that some messages may have been counted twice."
+                            }
+                            @if !doubtful.is_empty() {
+                                table {
+                                    thead { tr { th { "Day" } th { "Over a fifth of it" } } }
+                                    tbody { @for (day, why) in &doubtful { tr { td { (day) } td { (why) } } } }
+                                }
+                            }
+                            @if !doubts.is_empty() {
+                                table {
+                                    thead { tr { th { "Noticed" } th { "App" } th.n { "Messages" } } }
+                                    tbody { @for doubt in &doubts {
+                                        tr { td { (doubt.what) } td { @if doubt.app.is_empty() { "not known" } @else { (doubt.app) } } td.n { (number(doubt.n)) } }
+                                    } }
                                 }
                             }
                         }
                     }
+        },
+    ))
+}
+
+fn listed(report: &Kept, what: Html) -> Html {
+    html! {
+        p.listed {
+            a href=(format!("/reports/{}", report.id)) { (report.kind) " in " (report.app) " " (report.version) }
+            time { (report.day) }
+        }
+        p.written { (what) }
+    }
+}
+
+fn note(body: &str) -> String {
+    serde_json::from_str::<Report>(body).ok().and_then(|report| report.note).unwrap_or_default()
+}
+
+/// The files that a report names and that have no symbols here. Those of the system never will.
+fn missing(symbols: &Symbols, body: &str) -> String {
+    let Ok(report) = serde_json::from_str::<Report>(body) else { return String::new() };
+    if matches!(report.source.as_str(), "kotlin") {
+        return format!("the mapping file of build {}", report.build);
+    }
+    let unknown = report.modules.iter().filter_map(|module| match &module.id {
+        Some(id) => (!symbols.has(id)).then(|| format!("{} {id}", module.name)),
+        None => Some(module.name.clone()),
+    });
+    unknown.collect::<Vec<_>>().join(", ")
+}
+
+fn draw_report(symbols: &Symbols, Shown { report, named, same }: &Shown) -> Html {
+    let errors: Vec<Named> = named.as_ref().and_then(|named| serde_json::from_str(named).ok()).unwrap_or_default();
+    let note = note(&report.body);
+    sheet(
+        &report.id,
+        html! {
+            header { h1 { (report.kind) " in " (report.app) " " (report.version) } nav { a href="/" { "All" } } }
+            main {
+                @if !note.is_empty() { section.wide { h2 { "What the person wrote" } p.written { (note) } } }
+                @if named.is_none() && report.kind != "problem" {
+                    section.wide { h2 { "Waiting for symbols" } p.written { (missing(symbols, &report.body)) } }
+                }
+                @for (i, error) in errors.iter().enumerate() {
                     section.wide {
-                        h2 { "What to doubt" }
-                        p.note {
-                            "Anyone can send a message that looks like an app's, so take these numbers as good estimates. They count installations, not
-                            people. A range means that some messages may have been counted twice."
-                        }
-                        @if !doubtful.is_empty() {
-                            table {
-                                thead { tr { th { "Day" } th { "Over a fifth of it" } } }
-                                tbody { @for (day, why) in &doubtful { tr { td { (day) } td { (why) } } } }
-                            }
-                        }
-                        @if !doubts.is_empty() {
-                            table {
-                                thead { tr { th { "Noticed" } th { "App" } th.n { "Messages" } } }
-                                tbody { @for doubt in &doubts {
-                                    tr { td { (doubt.what) } td { @if doubt.app.is_empty() { "not known" } @else { (doubt.app) } } td.n { (number(doubt.n)) } }
-                                } }
-                            }
-                        }
+                        h2 { @if i > 0 { "Caused by " } (error.kind) }
+                        pre { @for spot in &error.stack {
+                            span class=(if spot.origin == Origin::Ours { "ours" } else { "theirs" }) { (line(spot)) } "\n"
+                        } }
                     }
                 }
+                section.wide { h2 { "As it came in on " (report.day) } pre { (pretty(&report.body)) } }
+                @if !same.is_empty() {
+                    section.wide { h2 { "The same problem" } @for id in same { p { a href=(format!("/reports/{id}")) { (id) } } } }
+                }
             }
-        }
-    })
+        },
+    )
 }
 
 fn figure(name: &str, sum: Sum, what: &str) -> Html {
@@ -304,7 +486,7 @@ mod tests {
     #[test]
     fn weeks_begin_on_monday_and_cross_the_year() {
         let mut store = Store::in_memory();
-        store.announce("example", "1.4.0", &["scan".into(), "never".into()]).unwrap();
+        store.announce("example", "1.4.0", &["scan".into(), "never".into()], 0).unwrap();
         add(&mut store, "2026-12-27", r#""week","month","ever""#, ""); // Sunday
         add(&mut store, "2026-12-28", r#""week""#, "");
         add(&mut store, "2027-01-01", r#""month""#, r#","again":true"#);
@@ -317,14 +499,17 @@ mod tests {
         let features = asked.features().unwrap();
         assert_eq!((features[0].steps, features[0].share), ([0, 4, 0, 0], 1.0));
         assert_eq!((features[1].name.as_str(), features[1].share), ("never", 0.0));
-        let page = draw(&store.db, Choice { app: None, days: None }, date!(2027 - 01 - 04)).unwrap().into_string();
+        let folder = tempfile::tempdir().unwrap();
+        let symbols = Symbols::open(folder.path().into()).unwrap();
+        let choice = Choice { app: None, days: None };
+        let page = draw(&store.db, &symbols, &BTreeMap::new(), choice, date!(2027 - 01 - 04)).unwrap().into_string();
         assert!(page.contains("0–1"), "a month whose only message may be a double is a range");
     }
 
     #[test]
     fn a_feature_that_fell_out_of_use_stays_in_the_list() {
         let mut store = Store::in_memory();
-        store.announce("example", "1.4.0", &["scan".into(), "other".into()]).unwrap();
+        store.announce("example", "1.4.0", &["scan".into(), "other".into()], 0).unwrap();
         add(&mut store, "2026-12-01", "", "");
         let asked = Asked { db: &store.db, app: Some("example"), from: "2026-12-28" };
         assert_eq!(asked.features().unwrap().iter().map(|feature| feature.share).collect::<Vec<_>>(), [0.0, 0.0]);
@@ -333,7 +518,7 @@ mod tests {
     #[test]
     fn doubtful_days_are_marked() {
         let mut store = Store::in_memory();
-        store.announce("example", "1.4.0", &["scan".into()]).unwrap();
+        store.announce("example", "1.4.0", &["scan".into()], 0).unwrap();
         for i in 0..100 {
             add(&mut store, "2026-12-26", "", if i < 30 { r#","again":true"# } else { "" });
             add(&mut store, "2026-12-27", "", "");

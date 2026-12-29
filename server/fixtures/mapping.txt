@@ -1,0 +1,7 @@
+# compiler: R8
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+example.MainActivity -> a.b:
+# {"id":"sourceFile","fileName":"MainActivity.kt"}
+    1:20:void opens(java.lang.String):40:59 -> c
+    21:21:void onCreate(android.os.Bundle):20:20 -> onCreate
+example.BrokenFile -> a.d:

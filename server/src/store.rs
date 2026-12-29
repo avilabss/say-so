@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// Google's data safety form counts deletion within 90 days as a way for people to have data deleted
 const KEEP_REPORTS_DAYS: i64 = 90;
-/// Keeps invented reports from filling the disk of a small server. At 2 KB each that is a million
+/// Keeps invented reports from filling the disk of a small server. At 6 KB each, 4 of them names, that is 350,000
 const MOST_REPORT_BYTES: i64 = 2 << 30;
 /// Invented system versions could make a new row each. Beyond this many a day they are left out. Eight apps with four versions on
 /// six systems of ten versions each make 1,920
@@ -14,7 +14,9 @@ const MOST_ROWS_A_DAY: i64 = 50_000;
 /// `again` keeps messages that may be doubles apart, so that a sum can be shown with and without them.
 const TABLES: &str = "
 create table if not exists apps(app text primary key) without rowid;
-create table if not exists versions(app text, version text, primary key(app, version)) without rowid;
+create table if not exists versions(
+    app text, version text, announced integer not null, -- seconds since 1970
+    primary key(app, version)) without rowid;
 create table if not exists features(app text, feature text, primary key(app, feature)) without rowid;
 create table if not exists users(
     day text, app text, version text, system text, system_version text, again integer,
@@ -30,8 +32,29 @@ create table if not exists oddities(
 create table if not exists networks(
     day text, app text, largest integer not null, total integer not null, primary key(day, app)) without rowid;
 create table if not exists reports(
-    id text primary key, day text not null, app text not null, version text not null, kind text not null, body text not null);
+    id text primary key, day text not null, app text not null, version text not null, kind text not null, body text not null,
+    named text, -- its errors with names, null while it waits for symbols
+    problem text,
+    passed_on integer not null default 0 -- to GlitchTip
+);
 create index if not exists reports_by_day on reports(day);
+create index if not exists reports_by_problem on reports(problem);
+create index if not exists reports_waiting on reports(day) where named is null;
+create index if not exists reports_to_pass_on on reports(day) where passed_on = 0;
+create table if not exists problems(
+    id text primary key, app text not null, kind text not null, title text not null,
+    named integer not null, -- 0 if it has a sender's words in it, which must not become public
+    stack text not null, stack_version text not null,
+    first text not null, last text not null, n integer not null, notes integer not null) without rowid;
+create table if not exists reported(
+    problem text, version text, system text, n integer not null, primary key(problem, version, system)) without rowid;
+create table if not exists issues(
+    repository text, about text, -- a problem, or a report that a person wrote
+    app text not null, number integer not null, opened text not null, body text not null,
+    written integer not null, -- when, in seconds since 1970, as is the next
+    closed integer, -- null while it is open
+    settled integer not null, -- closed as not planned or as a double, so it stays closed
+    primary key(repository, about)) without rowid;
 ";
 
 /// For counts of a version that nobody announced. No release may have this name
@@ -73,7 +96,7 @@ pub enum Kept {
 
 pub struct Store {
     pub db: Connection,
-    report_bytes: i64,
+    pub report_bytes: i64,
 }
 
 impl Store {
@@ -96,10 +119,10 @@ impl Store {
     }
 
     /// Makes an app's version known, and adds to its features. They stay known, as older versions go on naming them.
-    pub fn announce(&mut self, app: &str, version: &str, features: &[String]) -> Result<()> {
+    pub fn announce(&mut self, app: &str, version: &str, features: &[String], now: i64) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("insert or ignore into apps values(?)", [app])?;
-        tx.execute("insert or ignore into versions values(?, ?)", [app, version])?;
+        tx.execute("insert or ignore into versions values(?, ?, ?)", params![app, version, now])?;
         for feature in features {
             tx.execute("insert or ignore into features values(?, ?)", [app, feature])?;
         }
@@ -190,7 +213,9 @@ impl Store {
             return Ok(Kept::Full);
         }
         let body = serde_json::to_string(report).expect("a report is plain data");
-        let mut add = self.db.prepare_cached("insert or ignore into reports values(?, ?, ?, ?, ?, ?)")?;
+        let mut add = self
+            .db
+            .prepare_cached("insert or ignore into reports(id, day, app, version, kind, body) values(?, ?, ?, ?, ?, ?)")?;
         if add.execute([id, today, app, version, kind, &body])? > 0 {
             self.report_bytes += body.len() as i64;
         }
@@ -218,14 +243,36 @@ impl Store {
     pub fn forget_old_reports(&mut self, today: &str) -> Result<()> {
         let oldest = format!("-{KEEP_REPORTS_DAYS} days");
         if self.db.execute("delete from reports where day <= date(?, ?)", [today, &oldest])? > 0 {
-            self.report_bytes = report_bytes(&self.db)?;
+            self.forgotten()?;
         }
+        Ok(())
+    }
+
+    /// Someone asked for it, by the number that the app showed. False if it isn't here.
+    pub fn forget(&mut self, id: &str) -> Result<bool> {
+        let was_here = self.db.execute("delete from reports where id = ?", [id])? > 0;
+        if was_here {
+            self.forgotten()?;
+        }
+        Ok(was_here)
+    }
+
+    /// A problem with an issue stays, to know it again. Any other goes with its last report.
+    fn forgotten(&mut self) -> Result<()> {
+        self.db.execute_batch(
+            "delete from problems where not exists(select 1 from reports where problem = problems.id)
+             and not exists(select 1 from issues where about = problems.id);
+             delete from reported where problem not in (select id from problems);",
+        )?;
+        self.report_bytes = report_bytes(&self.db)?;
         Ok(())
     }
 }
 
 fn report_bytes(db: &Connection) -> Result<i64> {
-    db.query_row("select coalesce(sum(octet_length(body)), 0) from reports", [], |row| row.get(0))
+    db.query_row("select coalesce(sum(octet_length(body) + coalesce(octet_length(named), 0)), 0) from reports", [], |row| {
+        row.get(0)
+    })
 }
 
 fn odd(db: &Connection, day: &str, app: &str, message: &str, what: Oddity) -> Result<()> {

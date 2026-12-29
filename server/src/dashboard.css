@@ -55,6 +55,12 @@ details { border-top: 1px solid var(--line); }
 summary { padding: 8px 0; cursor: pointer; }
 summary span { font-weight: 600; }
 summary time { float: right; color: var(--quiet); }
+.listed { border-top: 1px solid var(--line); padding-top: 8px; }
+.listed time { float: right; color: var(--quiet); }
+.written { white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 0 10px; }
+.trouble { color: var(--odd); overflow-wrap: anywhere; }
+.theirs { color: var(--quiet); }
+a { color: inherit; }
 pre { overflow-x: auto; padding: 4px 0 14px; font: .85rem/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
     main { grid-template-columns: minmax(0, 1fr); }

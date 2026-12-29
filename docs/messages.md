@@ -80,7 +80,7 @@ server can't check that, so whoever writes the part for a system has to.
 | `signal` | The ELF file's own address. The first is the instruction that failed | Return addresses |
 | `windows-filter` | From the start of the image | Return addresses |
 | `windows-event-log` | From the start of the image. Only one place | |
-| `dotnet` | From the start of the image | Return addresses |
+| `dotnet` | From the start of the image | Return addresses, the first too, unless the processor itself noticed the mistake: `System.NullReferenceException` and `System.DivideByZeroException` |
 | `kotlin`, `gdscript` | Names and lines only: a report with `at` is refused | |
 | `person` | Nothing. Always with `problem` | |
 

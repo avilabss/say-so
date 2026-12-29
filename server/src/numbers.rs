@@ -1,6 +1,6 @@
 //! The questions the dashboard asks of the sums.
 use crate::messages::Step;
-use rusqlite::{Connection, Result, Row, ToSql, named_params};
+use rusqlite::{Connection, OptionalExtension, Result, Row, ToSql, named_params};
 use std::collections::BTreeMap;
 
 /// A sum that may hold doubles: `most` with every message that was sent again, `least` without them.
@@ -32,11 +32,26 @@ pub struct Doubt {
 }
 
 pub struct Kept {
+    pub id: String,
     pub day: String,
     pub app: String,
     pub version: String,
     pub kind: String,
     pub body: String,
+}
+
+/// A problem as the dashboard lists it
+pub struct Trouble {
+    pub id: String,
+    pub app: String,
+    pub title: String,
+    pub stack: String,
+    pub stack_version: String,
+    pub n: i64,
+    pub last: String,
+    pub versions: String,
+    /// owner/name/issues/12
+    pub issue: Option<String>,
 }
 
 /// What is asked about: one app or all, from a day on.
@@ -151,12 +166,76 @@ impl Asked<'_> {
         )
     }
 
-    pub fn newest_reports(&self) -> Result<Vec<Kept>> {
+    /// Those reported in this time, the most reported first
+    pub fn problems(&self) -> Result<Vec<Trouble>> {
         self.list(
-            "select day, app, version, kind, body from reports where day >= :from and (:app is null or app = :app) order by day desc, rowid desc limit 20",
-            |row| Ok(Kept { day: row.get(0)?, app: row.get(1)?, version: row.get(2)?, kind: row.get(3)?, body: row.get(4)? }),
+            "select problems.id, problems.app, title, stack, stack_version, count(*) as now, max(reports.day),
+                 (select group_concat(distinct version) from reported where problem = problems.id),
+                 (select repository || '/issues/' || number from issues where about = problems.id)
+             from problems join reports on problem = problems.id
+             where day >= :from and (:app is null or problems.app = :app) group by problems.id order by now desc, 7 desc limit 30",
+            |row| {
+                Ok(Trouble {
+                    id: row.get(0)?,
+                    app: row.get(1)?,
+                    title: row.get(2)?,
+                    stack: row.get(3)?,
+                    stack_version: row.get(4)?,
+                    n: row.get(5)?,
+                    last: row.get(6)?,
+                    versions: row.get(7)?,
+                    issue: row.get(8)?,
+                })
+            },
         )
     }
+
+    /// What people wrote, as a report of its own or with one
+    pub fn notes(&self) -> Result<Vec<Kept>> {
+        self.newest("body ->> 'note' is not null")
+    }
+
+    pub fn without_names(&self) -> Result<Vec<Kept>> {
+        self.newest("named is null and kind <> 'problem'")
+    }
+
+    fn newest(&self, which: &str) -> Result<Vec<Kept>> {
+        self.list(
+            &format!(
+                "select id, day, app, version, kind, body from reports
+                 where {which} and day >= :from and (:app is null or app = :app) order by day desc, rowid desc limit 20"
+            ),
+            kept,
+        )
+    }
+}
+
+fn kept(row: &Row) -> Result<Kept> {
+    Ok(Kept { id: row.get(0)?, day: row.get(1)?, app: row.get(2)?, version: row.get(3)?, kind: row.get(4)?, body: row.get(5)? })
+}
+
+/// One report as its own page shows it
+pub struct Shown {
+    pub report: Kept,
+    /// Its errors with names, once it has them
+    pub named: Option<String>,
+    /// The newest others of the same problem
+    pub same: Vec<String>,
+}
+
+pub fn report(db: &Connection, id: &str) -> Result<Option<Shown>> {
+    let sql = "select id, day, app, version, kind, body, named from reports where id = ?";
+    let found = db.query_row(sql, [id], |row| Ok((kept(row)?, row.get(6)?))).optional()?;
+    let Some((report, named)) = found else { return Ok(None) };
+    let same = "select id from reports where problem = (select problem from reports where id = ?1) and id <> ?1
+                order by day desc limit 20";
+    let same = db.prepare(same)?.query_map([id], |row| row.get(0))?.collect::<Result<_>>()?;
+    Ok(Some(Shown { report, named, same }))
+}
+
+/// The newest report of a problem
+pub fn newest_of(db: &Connection, problem: &str) -> Result<Option<String>> {
+    db.query_row("select id from reports where problem = ? order by day desc limit 1", [problem], |row| row.get(0)).optional()
 }
 
 pub fn all_apps(db: &Connection) -> Result<Vec<String>> {

@@ -1,0 +1,222 @@
+//! What reports have in common, and the issues about it, in the store
+use crate::names::Problem;
+use crate::store::Store;
+use rusqlite::{OptionalExtension, Result, Row, params};
+
+/// A report on its way from the app to a problem
+pub struct Kept {
+    pub id: String,
+    pub day: String,
+    pub body: String,
+}
+
+/// One that can go to GlitchTip
+pub struct Ready {
+    pub id: String,
+    pub body: String,
+    pub named: String,
+    pub problem: String,
+}
+
+pub struct Known {
+    pub id: String,
+    pub app: String,
+    pub title: String,
+    pub stack: String,
+    pub stack_version: String,
+    pub first: String,
+    pub last: String,
+    pub n: i64,
+    pub notes: i64,
+}
+
+impl Known {
+    const COLUMNS: &str = "problems.id, problems.app, title, stack, stack_version, first, last, n, notes";
+
+    fn from(row: &Row) -> Result<Known> {
+        Ok(Known {
+            id: row.get(0)?,
+            app: row.get(1)?,
+            title: row.get(2)?,
+            stack: row.get(3)?,
+            stack_version: row.get(4)?,
+            first: row.get(5)?,
+            last: row.get(6)?,
+            n: row.get(7)?,
+            notes: row.get(8)?,
+        })
+    }
+}
+
+pub struct Issue {
+    pub about: String,
+    pub number: i64,
+    pub body: String,
+    pub written: i64,
+    /// A version that was announced after it was closed still has the problem
+    pub came_back: bool,
+    pub closed: bool,
+}
+
+impl Store {
+    /// Those without names, oldest first. `after` is a row that has been looked at.
+    pub fn waiting(&self, after: i64) -> Result<Vec<(i64, Kept)>> {
+        self.db
+            .prepare_cached(
+                "select rowid, id, day, body from reports where named is null and kind <> 'problem' and rowid > ?
+                 order by rowid limit 50",
+            )?
+            .query_map([after], |row| Ok((row.get(0)?, Kept { id: row.get(1)?, day: row.get(2)?, body: row.get(3)? })))?
+            .collect()
+    }
+
+    /// Adds a report to its problem.
+    pub fn found(&mut self, id: &str, problem: &Problem, named: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let changed = tx.execute(
+            "update reports set named = ?, problem = ? where id = ? and named is null",
+            [named, problem.id.as_str(), id],
+        )?;
+        if changed == 0 {
+            return Ok(()); // Deleted meanwhile
+        }
+        tx.execute(
+            "insert into problems select ?1, app, kind, ?3, ?4, ?5, version, day, day, 1, body ->> 'note' is not null
+             from reports where id = ?2
+             on conflict do update set n = n + 1, notes = notes + excluded.notes, first = min(first, excluded.first),
+             last = max(last, excluded.last)",
+            params![problem.id, id, problem.title, problem.named, problem.stack],
+        )?;
+        tx.execute(
+            "insert into reported select problem, version, body ->> 'system', 1 from reports where id = ?
+             on conflict do update set n = n + 1",
+            [id],
+        )?;
+        // The lines of the newest version are the ones that still can be found in the code
+        tx.execute(
+            "update problems set stack = ?3, stack_version = r.version from reports r, versions new, versions old
+             where problems.id = ?1 and r.id = ?2 and new.app = r.app and new.version = r.version
+             and old.app = r.app and old.version = stack_version and new.announced > old.announced",
+            params![problem.id, id, problem.stack],
+        )?;
+        tx.commit()?;
+        self.report_bytes += named.len() as i64;
+        Ok(())
+    }
+
+    pub fn to_pass_on(&self) -> Result<Vec<Ready>> {
+        self.db
+            .prepare_cached(
+                "select id, body, named, problem from reports where passed_on = 0 and named is not null order by day limit 50",
+            )?
+            .query_map([], |row| Ok(Ready { id: row.get(0)?, body: row.get(1)?, named: row.get(2)?, problem: row.get(3)? }))?
+            .collect()
+    }
+
+    pub fn passed_on(&self, id: &str) -> Result<()> {
+        self.db.prepare_cached("update reports set passed_on = 1 where id = ?")?.execute([id])?;
+        Ok(())
+    }
+
+    pub fn problem(&self, id: &str) -> Result<Option<Known>> {
+        let sql = format!("select {} from problems where id = ?", Known::COLUMNS);
+        self.db.prepare_cached(&sql)?.query_row([id], Known::from).optional()
+    }
+
+    /// Where a problem was seen: version, system, reports. Newest version first.
+    pub fn seen(&self, problem: &str) -> Result<Vec<(String, String, i64)>> {
+        self.db
+            .prepare_cached(
+                "select version, system, reported.n from reported join problems on id = problem
+                 left join versions using(app, version) where problem = ? order by announced desc, version, reported.n desc",
+            )?
+            .query_map([problem], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect()
+    }
+
+    /// Problems of an app that could have an issue in this repository and have none, the most reported first.
+    pub fn without_issue(&self, app: &str, repository: &str, most: i64) -> Result<Vec<Known>> {
+        let sql = format!(
+            "select {} from problems where app = ?1 and named
+             and not exists(select 1 from issues where repository = ?2 and about = problems.id) order by n desc, id limit ?3",
+            Known::COLUMNS
+        );
+        self.db.prepare_cached(&sql)?.query_map(params![app, repository, most], Known::from)?.collect()
+    }
+
+    /// Reports that a person wrote and that nobody was told about: id, version, system
+    pub fn unannounced(&self, app: &str, repository: &str, most: i64) -> Result<Vec<(String, String, String)>> {
+        self.db
+            .prepare_cached(
+                "select id, version, body ->> 'system' from reports where kind = 'problem' and app = ?1
+                 and not exists(select 1 from issues where repository = ?2 and about = reports.id) order by day limit ?3",
+            )?
+            .query_map(params![app, repository, most], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect()
+    }
+
+    pub fn opened(&self, app: &str, repository: &str, day: &str) -> Result<i64> {
+        self.db
+            .prepare_cached("select count(*) from issues where app = ? and repository = ? and opened = ?")?
+            .query_row([app, repository, day], |row| row.get(0))
+    }
+
+    /// The issues in a repository about an app's problems
+    pub fn issues(&self, app: &str, repository: &str) -> Result<Vec<Issue>> {
+        self.db
+            .prepare_cached(
+                "select about, number, body, written, closed is not null, not settled and exists(
+                     select 1 from reported join versions using(version)
+                     where problem = about and versions.app = issues.app and announced > closed)
+                 from issues where app = ? and repository = ? and exists(select 1 from problems where id = about) order by written",
+            )?
+            .query_map([app, repository], |row| {
+                Ok(Issue {
+                    about: row.get(0)?,
+                    number: row.get(1)?,
+                    body: row.get(2)?,
+                    written: row.get(3)?,
+                    closed: row.get(4)?,
+                    came_back: row.get(5)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// We opened an issue.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_opened(
+        &self,
+        repository: &str,
+        about: &str,
+        app: &str,
+        number: i64,
+        body: &str,
+        day: &str,
+        now: i64,
+    ) -> Result<()> {
+        self.db.execute(
+            "insert or ignore into issues values(?, ?, ?, ?, ?, ?, ?, null, 0)",
+            params![repository, about, app, number, day, body, now],
+        )?;
+        Ok(())
+    }
+
+    /// We wrote an issue's text, and it is open.
+    pub fn issue_written(&self, repository: &str, about: &str, body: &str, now: i64) -> Result<()> {
+        self.db.execute(
+            "update issues set body = ?, written = ?, closed = null where repository = ? and about = ?",
+            params![body, now, repository, about],
+        )?;
+        Ok(())
+    }
+
+    /// What GitHub says about an issue.
+    pub fn issue_is(&self, repository: &str, number: i64, closed: Option<i64>, settled: bool) -> Result<()> {
+        self.db.execute(
+            "update issues set closed = ?, settled = ? where repository = ? and number = ?",
+            params![closed, settled, repository, number],
+        )?;
+        Ok(())
+    }
+}

@@ -5,10 +5,10 @@ use crate::store::{Kept, Oddity, Store};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, body::Bytes, http::HeaderMap, http::StatusCode, routing::post};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use time::Date;
+use std::sync::{Arc, Mutex, MutexGuard};
+use time::{Date, OffsetDateTime};
 
 pub struct Receiver {
     store: Mutex<Store>,
@@ -16,11 +16,19 @@ pub struct Receiver {
     /// By day and app
     shares: Mutex<HashMap<(String, String), Shares>>,
     today: fn() -> Date,
+    /// What doesn't work now, by whom it is about. For the dashboard, as nobody reads a log
+    troubles: Mutex<BTreeMap<&'static str, String>>,
 }
 
 impl Receiver {
     pub fn new(store: Store, today: fn() -> Date) -> Arc<Receiver> {
-        Arc::new(Receiver { store: Mutex::new(store), networks: Networks::new(), shares: Default::default(), today })
+        Arc::new(Receiver {
+            store: Mutex::new(store),
+            networks: Networks::new(),
+            shares: Default::default(),
+            today,
+            troubles: Default::default(),
+        })
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
@@ -31,7 +39,30 @@ impl Receiver {
     }
 
     pub fn announce(&self, app: &str, version: &str, features: &[String]) -> rusqlite::Result<()> {
-        self.store.lock().unwrap().announce(app, version, features)
+        self.store().announce(app, version, features, OffsetDateTime::now_utc().unix_timestamp())
+    }
+
+    /// Locked until what this returns is dropped. In the head of a `for`, or before an argument that needs it too, that is too late
+    pub fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap()
+    }
+
+    /// How the last try went. A trouble is logged once, not each time.
+    pub fn went(&self, what: &'static str, how: Result<(), String>) {
+        let mut troubles = self.troubles.lock().unwrap();
+        match how {
+            Ok(()) => drop(troubles.remove(what)),
+            Err(why) => {
+                if troubles.get(what) != Some(&why) {
+                    eprintln!("{what}: {why}");
+                }
+                troubles.insert(what, why);
+            }
+        }
+    }
+
+    pub fn troubles(&self) -> BTreeMap<&'static str, String> {
+        self.troubles.lock().unwrap().clone()
     }
 
     /// Due every minute: the busiest networks go into the store, quiet ones and old reports go.
