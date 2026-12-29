@@ -1,26 +1,106 @@
 # Running the server
 
-Needs Docker, 1.7 GB of memory, a domain that points here, and a VPN. Say So's dashboard has no login, so it listens only on
-the address you give as `PRIVATE_ADDRESS`. Nothing but ports 80 and 443 has to be open to the internet.
+Needs Docker with Compose, 1.7 GB of memory, a domain that points here, and a VPN. Works on amd64 and arm64. Say So's dashboard has no login,
+so it listens only on the address you give as `PRIVATE_ADDRESS`. Nothing but ports 80 and 443 has to be open to the internet.
 
-1. Put your domain in `caddy.json` in place of `reports.example.org`.
-2. Write `.env` next to it:
+## Starting it
+
+1. **Your domain:** put it in [`caddy.json`](caddy.json) in place of `reports.example.org`. Caddy gets the certificate by itself.
+2. **A key for the backups,** made on another computer with [`age-keygen -o say-so.key`](https://age-encryption.org). It prints the public half.
+   Keep the file away from the server: without it no backup can be read, and nobody else can read one.
+3. **The settings:** write `.env` next to `compose.yml` and `chmod 600` it. The first five are needed.
 
    ```sh
    PRIVATE_ADDRESS=10.0.0.1       # this server's address in your VPN
    POSTGRES_PASSWORD=...          # openssl rand -hex 32
-   SECRET_KEY=...                 # openssl rand -hex 32
+   SECRET_KEY=...                 # openssl rand -hex 32, for GlitchTip's sessions
+   GLITCHTIP_KEY=...              # openssl rand -hex 16, lets Say So hand reports to GlitchTip
+   BACKUP_KEY=age1...             # the public half from step 2
    ```
-3. `docker compose up -d --build`, then `docker compose exec glitchtip ./manage.py createsuperuser` for GlitchTip's first user.
-4. Announce each release of an app before it is out, with the names of its features. Until then its counts are listed under
-   "other", and its reports wait in the app:
+4. **After a restart** the VPN can come up later than Docker, which then can't open the private ports and leaves Say So stopped. Allow it to
+   open them before the address is there: `echo net.ipv4.ip_nonlocal_bind=1 | sudo tee /etc/sysctl.d/90-say-so.conf && sudo sysctl --system`
+5. **Start,** and make GlitchTip's first user. It needs about a minute before that:
 
    ```sh
-   curl -X PUT http://10.0.0.1:8081/releases/example/1.4.0 -H 'Content-Type: application/json' -d '{"features":["scan","export"]}'
+   docker compose up -d --build
+   docker compose exec glitchtip ./manage.py createsuperuser
+   docker compose exec -T glitchtip ./manage.py shell < glitchtip.py
    ```
 
-The dashboard is at `http://10.0.0.1:8081`, GlitchTip at `http://10.0.0.1:8000`.
+The dashboard is at `http://10.0.0.1:8081`, GlitchTip at `http://10.0.0.1:8000`. In red at the top, the dashboard says what doesn't work.
 
-**Addresses of senders** are never stored. `caddy.json` keeps no access log and leaves out the log of failed requests, which would name them.
+`--build` compiles Say So, which takes a few minutes and more memory than running it. Images made elsewhere come with `docker load`, and then it is
+`docker compose up -d --no-build`:
 
-**Images** build for amd64 and arm64: `docker buildx build --platform linux/amd64,linux/arm64 ../server`.
+```sh
+docker buildx build --platform linux/arm64 -t say-so-server ../server
+docker buildx build --platform linux/arm64 -t say-so-backup backup
+docker save say-so-server say-so-backup | gzip > images.tar.gz
+```
+
+## With each release of an app
+
+First its symbols, then announce it, both before anyone has it. The features are the names that the app counts.
+
+```sh
+curl -T libexample.so http://10.0.0.1:8081/symbols/example/1.4.0/412       # app, version, build
+curl -X PUT http://10.0.0.1:8081/releases/example/1.4.0 -H 'Content-Type: application/json' -d '{"features":["scan","export"]}'
+```
+
+| System | Upload |
+|---|---|
+| Android | the library before Gradle strips it, and `mapping.txt` of R8 |
+| iPhone, iPad, Mac | the file in `Example.app.dSYM/Contents/Resources/DWARF` |
+| Windows | the `.pdb` of the program and of each library |
+| Linux | the program before it is stripped |
+
+The answer names what was found, or says why a file is of no use. Until its symbols are here, a report waits, for a week at most. Until its version
+is announced, counts are listed under "other" and reports wait in the app.
+
+A file is read in memory: one of 20 MB took 40 MB, one of 120 MB with all debug information 205. For larger ones, raise the `mem_limit` of `say-so`.
+
+## GitHub
+
+Optional. [Register a GitHub App](https://github.com/settings/apps/new) with the webhook off and one permission, *Issues: Read and write*. Generate
+a private key, install the app on the repositories it may write to, and add this to `.env`:
+
+```sh
+SAY_SO_GITHUB_APP=Iv23...                                # its client ID
+SAY_SO_GITHUB_KEY="-----BEGIN RSA PRIVATE KEY-----
+...
+-----END RSA PRIVATE KEY-----"
+SAY_SO_GITHUB_ISSUES=example=me/example,other=me/other   # the repository for each app's crashes
+SAY_SO_GITHUB_WRITTEN=me/private                         # optional, see below
+```
+
+`docker compose up -d` applies it. Within five minutes each problem in your own code has an issue, at most 10 new ones a day for each app.
+
+What people write themselves is on the dashboard only. With `SAY_SO_GITHUB_WRITTEN`, a new issue tells you of each and links to the dashboard, without
+their words. It has to be a private repository, or nothing is written there.
+
+## Backups
+
+Every night at 3:00 UTC both databases and the symbols go into `backups/`, encrypted, and stay for a week. Have another machine fetch them, as they
+don't help when this one is gone, and have it delete them after a while: reports are promised to be gone after 90 days.
+
+```sh
+rsync -t server:say-so/deploy/backups/*.tar.age .
+```
+
+`docker compose ps` shows `backup` as unhealthy when there was none for 26 hours.
+
+**To restore** into an empty setup, do steps 1 to 4 above, with the same `GLITCHTIP_KEY`. Then, from the computer with the key:
+
+```sh
+age -d -i say-so.key 2026-12-29.tar.age | ssh server 'cd say-so/deploy && docker compose run --rm -T backup restore'
+```
+
+After that `docker compose up -d` is all: the users of GlitchTip are in the backup too.
+
+## When someone wants their report deleted
+
+`./forget.sh 5f0c...` with the number that the app showed. It deletes the report here and in GlitchTip. The backups still have it until they are deleted.
+
+## Addresses of senders
+
+They are never stored. `caddy.json` keeps no access log and leaves out the log of failed requests, which would name them.
