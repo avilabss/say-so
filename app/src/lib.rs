@@ -254,7 +254,7 @@ impl SaySo {
                     reports.seen = at;
                 }
                 #[cfg(target_vendor = "apple")]
-                crashed_at.into_iter().for_each(|at| _ = reports.crashed(&|start| start.at <= at, at));
+                crashed_at.into_iter().for_each(|at| reports.marked(at));
                 let start = Start {
                     id: this.clone(),
                     at,

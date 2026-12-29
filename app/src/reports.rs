@@ -66,6 +66,9 @@ pub struct Start {
     pub least: Reporting,
     /// Not if it only ended: people look at something and close the app, and systems end it when they need the memory
     pub crashed_at: Option<i64>,
+    /// When our signal handler says so, until one of MetricKit's records was found to be of that crash
+    #[cfg(any(target_vendor = "apple", test))]
+    pub marked_at: Option<i64>,
 }
 
 impl Reporting {
@@ -132,6 +135,14 @@ impl Reports {
         self.starts.iter().rev().find(|start| start.process == process).map(|start| start.origin.clone())
     }
 
+    /// Our signal handler said so, before this start began.
+    #[cfg(any(target_vendor = "apple", test))]
+    pub fn marked(&mut self, at: i64) {
+        if let Some(start) = self.starts.iter_mut().rev().find(|start| start.at <= at) {
+            (start.crashed_at, start.marked_at) = (Some(at), Some(at));
+        }
+    }
+
     /// A note of a crash, with what the person had chosen then. None if the crash is known.
     #[cfg(any(target_os = "android", target_os = "linux", windows, test))]
     pub fn noted(&mut self, id: &str, at: i64) -> Option<Reporting> {
@@ -146,15 +157,18 @@ impl Reports {
     /// What the person had chosen when the app crashed or hung in this second, for MetricKit, which doesn't say in which start.
     /// `this` is the start that hears of it, so not that one. None if it is from before this installation.
     ///
-    /// Only our mark is certain. By the time alone it could be another start, if the clock was put back in between. Then a "Never" in any
+    /// Only our mark is certain, for one record, and if that is `alone` in telling of a crash around then. By the time alone it could be another start, if the clock was put back in between. Then a "Never" in any
     /// of them counts, and an "Always" isn't enough to send it without a question.
     #[cfg(any(target_vendor = "apple", test))]
-    pub fn recorded(&mut self, second: i64, is_hang: bool, this: &str) -> Option<Reporting> {
+    pub fn recorded(&mut self, second: i64, is_hang: bool, is_alone: bool, this: &str) -> Option<Reporting> {
         // The record is made after the mark, so its second can be the next one
-        let is_marked = |start: &&&mut Start| start.crashed_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
+        let is_marked = |start: &&mut Start| start.marked_at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
         let mut others: Vec<_> = self.starts.iter_mut().rev().filter(|start| start.id != this).collect();
-        if !is_hang && let Some(start) = others.iter().find(is_marked) {
-            return Some(start.choice);
+        if !is_hang && let Some(i) = others.iter().position(is_marked) {
+            others[i].marked_at = None;
+            if is_alone {
+                return Some(others[i].choice);
+            }
         }
         let least = others.iter().map(|start| start.least).fold(Reporting::Ask, Reporting::least);
         let latest = second * 1000 + 999; // A start is before its crash
@@ -454,18 +468,18 @@ mod tests {
         let failed = |reports: &Reports| reports.starts.iter().map(Start::has_failed).collect::<Vec<_>>();
         // The first one left its mark, and the second was a quick look within the same second
         let mut reports = started(&[-1000, 700, 1200]);
-        reports.crashed(&|start| start.id == "a", second + 200);
-        reports.recorded(NOW, false, "c");
+        reports.marked(second + 200);
+        reports.recorded(NOW, false, true, "c");
         assert_eq!(failed(&reports), [true, false, false]);
         // Without a mark, and told at once in the next start
         let mut reports = started(&[200, 700]);
-        reports.recorded(NOW, false, "b");
+        reports.recorded(NOW, false, true, "b");
         assert_eq!(failed(&reports), [true, false]);
         // A hang isn't the end
         let mut reports = started(&[200, 700]);
-        assert_eq!(reports.recorded(NOW, true, "b"), Some(Reporting::Ask));
+        assert_eq!(reports.recorded(NOW, true, true, "b"), Some(Reporting::Ask));
         assert_eq!(failed(&reports), [false, false]);
-        assert_eq!(reports.recorded(NOW - 60, false, "b"), None, "from before this installation");
+        assert_eq!(reports.recorded(NOW - 60, false, true, "b"), None, "from before this installation");
     }
 
     #[test]
@@ -474,14 +488,19 @@ mod tests {
         let mut reports = Reports { reporting: Always, ..Default::default() };
         reports.begin(start("a", NOW * 1000));
         reports.begin(start("b", NOW * 1000 + 5000));
-        assert_eq!(reports.recorded(NOW, false, "b"), Some(Ask));
-        assert_eq!(reports.recorded(NOW - 9999, false, "b"), Some(Ask), "perhaps of an earlier installation");
+        assert_eq!(reports.recorded(NOW, false, true, "b"), Some(Ask));
+        assert_eq!(reports.recorded(NOW - 9999, false, true, "b"), Some(Ask), "perhaps of an earlier installation");
         let mut marked = Reports { reporting: Always, ..Default::default() };
         marked.begin(start("a", NOW * 1000));
-        marked.crashed(&|start| start.id == "a", NOW * 1000 + 900);
+        marked.marked(NOW * 1000 + 900);
         marked.begin(start("b", NOW * 1000 + 5000));
-        assert_eq!(marked.recorded(NOW + 1, false, "b"), Some(Always));
-        assert_eq!(marked.recorded(NOW + 1, true, "b"), Some(Ask), "it may have hung before the person chose");
+        let several = marked.clone();
+        assert_eq!(marked.recorded(NOW + 1, true, true, "b"), Some(Ask), "it may have hung before the person chose");
+        assert_eq!(marked.recorded(NOW + 1, false, true, "b"), Some(Always));
+        assert_eq!(marked.recorded(NOW + 1, false, true, "b"), Some(Ask), "a start crashes only once");
+        let mut marked = several;
+        assert_eq!(marked.recorded(NOW + 1, false, false, "b"), Some(Ask), "nobody knows which of them it is");
+        assert_eq!(marked.recorded(NOW + 1, false, false, "b"), Some(Ask));
 
         // The first one crashes under "Never", without a mark. Then the clock is put back, but the starts are still in order
         let mut reports = Reports { reporting: Never, ..Default::default() };
@@ -489,7 +508,9 @@ mod tests {
         reports.begin(start("b", 1_000_000));
         reports.choose(Always, "b");
         reports.begin(start("c", 1_030_000));
-        assert_eq!(reports.recorded(1061, false, "c"), Some(Never));
+        assert_eq!(reports.recorded(1061, false, true, "c"), Some(Never));
+        reports.begin(start("d", 1_070_000));
+        assert_eq!(reports.recorded(1061, false, true, "d"), Some(Never), "told twice");
     }
 
     #[test]

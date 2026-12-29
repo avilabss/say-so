@@ -112,12 +112,15 @@ private final class Records: NSObject, MXMetricManagerSubscriber {
     init(saySo: SaySo) { self.saySo = saySo }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        let crashes = payloads.flatMap { payload in payload.crashDiagnostics?.map { _ in payload.timeStampEnd } ?? [] }
         for payload in payloads {
+            // Two seconds, as the record is made a moment after the crash
+            let isAlone = crashes.filter { abs($0.timeIntervalSince(payload.timeStampEnd)) <= 2 }.count == 1
             for crash in payload.crashDiagnostics ?? [] {
                 let signal = crash.signal?.intValue ?? 0
-                report(crash, crash.callStackTree, names[signal] ?? "signal-\(signal)", payload.timeStampEnd)
+                report(crash, crash.callStackTree, names[signal] ?? "signal-\(signal)", payload.timeStampEnd, isAlone)
             }
-            for hang in payload.hangDiagnostics ?? [] { report(hang, hang.callStackTree, "hang", payload.timeStampEnd) }
+            for hang in payload.hangDiagnostics ?? [] { report(hang, hang.callStackTree, "hang", payload.timeStampEnd, false) }
         }
         NotificationCenter.default.post(name: .saySoCrash, object: nil)
     }
@@ -127,14 +130,14 @@ private final class Records: NSObject, MXMetricManagerSubscriber {
         4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 8: "SIGFPE", 9: "SIGKILL", 10: "SIGBUS", 11: "SIGSEGV", 12: "SIGSYS",
     ]
 
-    private func report(_ record: MXDiagnostic, _ tree: MXCallStackTree, _ what: String, _ at: Date) {
+    private func report(_ record: MXDiagnostic, _ tree: MXCallStackTree, _ what: String, _ at: Date, _ isAlone: Bool) {
         // Such as "iPhone OS 27.2 (24C55)"
         let system = record.metaData.osVersion.split(separator: " ").first { $0.first?.isNumber == true }
         saySo.recorded(
             recorded: Recorded(
                 at: Int64(at.timeIntervalSince1970), version: record.applicationVersion,
                 build: record.metaData.applicationBuildVersion, systemVersion: String(system ?? ""), what: what,
-                stack: stack(in: tree, isHang: what == "hang")))
+                stack: stack(in: tree, isHang: what == "hang"), isAlone: isAlone))
     }
 
     /// Of the thread that crashed or hung, from where it stopped.

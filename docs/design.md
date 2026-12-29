@@ -88,7 +88,8 @@ library of 168 KB (**m**).
 - **A crash belongs to a start of the app,** and each start keeps what the person had chosen when it ended. So a crash that only becomes known later
   is asked about, sent or forgotten by the choice of its time, whatever the clock said. Each start has a random number that goes with its notes
   and with Android's record, and stays on the device. Windows' log names the process. MetricKit has only the second, so with
-  "Always" a crash is sent without a question only if our signal handler left its mark in that second. Any other crash and every hang is asked about.
+  "Always" a crash is sent without a question only if our signal handler left its mark in that second, and it tells
+  of no other crash around then. Any other crash and every hang is asked about.
 - **A test build** with the same application ID but its own folder doesn't know the numbers of the other's starts, so each sees only its own crashes.
   With MetricKit there is no way to tell, so there only another bundle ID helps.
 - **The crate's notes are read before the system's records,** and stay until their reports are written down. An app that crashes soon again may

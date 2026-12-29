@@ -23,6 +23,8 @@ pub struct Recorded {
     pub what: String,
     /// Starts where it stopped
     pub stack: Vec<Offset>,
+    /// The system told of no other crash around then
+    pub is_alone: bool,
 }
 
 /// A place in a program file
@@ -55,7 +57,7 @@ impl SaySo {
         let message = self.message(origin, recorded.at, crash);
         let _ = self.reports.change(|reports| {
             let is_hang = message.kind == "hang";
-            if let Some(choice) = reports.recorded(recorded.at, is_hang, &self.this) {
+            if let Some(choice) = reports.recorded(recorded.at, is_hang, recorded.is_alone, &self.this) {
                 reports.add(message, recorded.at * 1000, choice);
             }
         });
