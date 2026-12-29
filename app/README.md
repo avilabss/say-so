@@ -8,11 +8,15 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
 2. **`came_to_front`** at the start and whenever the app comes back. It sends what is due, on a thread of its own.
 3. **`used("scan")`** when a feature is used, and `finished_a_task` once the person got something done.
 4. **Ask to count** when `should_ask_to_count` says so. Closing the question is a no: `set_counts(false)`.
-5. **Ask about a crash:** show `crash_to_ask_about`, then `submit_report` or `discard_report`. If `should_ask_first` is true, the last two
-   starts failed, so ask before the rest of the app loads.
-6. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
+5. **Ask about a crash:** show `crash_to_ask_about`, then `submit_report` or `discard_report`. Look for one after "Always" too: that is a yes
+   from then on, and a crash from before still needs an answer.
+6. **Call `should_ask_first` before anything else loads,** and not on the thread for the screen. After two starts in a row that crashed within
+   10 seconds, it is true if there is something to ask: then ask at once, or the person never gets to answer. If nothing needs an answer, it
+   sends what waits and takes up to 3 seconds for that, as the app may be about to crash again.
+7. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
    (`describe_problem`, show it, `submit_report`). If saving a choice returns false, say so.
-7. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or was already answered elsewhere.
+8. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or needs no answer any more.
+9. **Show how much room a note has:** `note_room`. What is over 4,000 bytes is cut off.
 
 The wording is in [docs/design.md](../docs/design.md#the-questions). [`example/`](example) does all of this, in a terminal and with the screens of Android, Apple and Windows.
 
@@ -52,6 +56,12 @@ override fun onCreate() {
 Call `cameToFront` on a thread too, and look for questions only after the first picture, as [the example](example/android) does. Then the first
 picture comes as early as without Say So. On the main thread it comes 22 ms later on a slow phone, mostly because of loading UniFFI's bindings.
 
+A server without HTTPS, for tests, needs `usesCleartextTraffic` in the manifest. That does nothing if any library brings a network security
+config, and then nothing arrives, without an error. Put a config of the app's own into `src/debug`, with
+`<base-config cleartextTrafficPermitted="true" />`.
+
+After a crash, Android 11 keeps the process until its dialog is closed. A test has to close that before the next start, or it finds the old process.
+
 It uses `setProcessStateSummary`, so nothing else in the app can. In an app that sets a default `java.net.CookieHandler`,
 nothing is ever sent, as Android would add the app's cookies.
 
@@ -68,7 +78,11 @@ static let starting = Task.detached(priority: .userInitiated) {
 
 MetricKit tells of a crash whenever it likes, mostly within 0.1 s. So look for `crashToAskAbout` after the first picture and again at each
 `Notification.Name.saySoCrash`, as [the example](example/apple) does. In a run from Xcode, the debugger takes the crash and MetricKit never
-hears of it.
+hears of it. A signal handler notes only that the app crashed. The handlers that were there before still run, and a library that recovers from
+signals by itself has to be started later.
+
+Builds with the same bundle ID share the folder, and so the answers. Give test builds one of their own with `folder:`, or a yes given
+there counts for the real one too. The same goes for Android and its application ID.
 
 The App Store wants a privacy manifest. [The example's](example/apple/Example/PrivacyInfo.xcprivacy) has all that Say So needs.
 
