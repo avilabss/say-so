@@ -174,7 +174,7 @@ impl Asked<'_> {
             "select problems.id, problems.app, title, stack, stack_version, count(*) as now, max(reports.day),
                  (select group_concat(distinct version) from reported where problem = problems.id),
                  -- The newest, as the app may have had another repository before
-                 (select repository || '/issues/' || number from issues where about = problems.id order by opened desc limit 1)
+                 (select repository || '/issues/' || number from known_issues where about = problems.id order by opened desc limit 1)
              from problems join reports on problem = problems.id
              where day >= :from and (:app is null or problems.app = :app) group by problems.id order by now desc, 7 desc limit 30",
             |row| {
@@ -215,7 +215,7 @@ impl Asked<'_> {
 }
 
 const KEPT: &str = "id, day, app, version, kind, body,
-    (select repository || '/issues/' || number from issues where about = 'written ' || mark)";
+    (select repository || '/issues/' || number from known_issues where about = 'written ' || mark)";
 
 fn kept(row: &Row) -> Result<Kept> {
     Ok(Kept {
@@ -266,7 +266,7 @@ pub enum Told {
 }
 
 pub fn told(db: &Connection, repository: &str, issue: i64) -> Result<Told> {
-    let about = "select about from issues where repository = ? and number = ?";
+    let about = "select about from known_issues where repository = ? and number = ?";
     let about: Option<String> = db.query_row(about, params![repository, issue], |row| row.get(0)).optional()?;
     let Some(about) = about else { return Ok(Told::Unknown) };
     let id = match about.strip_prefix("written ") {
@@ -278,7 +278,7 @@ pub fn told(db: &Connection, repository: &str, issue: i64) -> Result<Told> {
 
 /// Those with an issue about what someone wrote to this app, or to any
 pub fn repositories(db: &Connection, app: Option<&str>) -> Result<Vec<String>> {
-    let sql = "select distinct repository from issues where about like 'written %' and (?1 is null or app = ?1) order by 1";
+    let sql = "select distinct repository from known_issues where about like 'written %' and (?1 is null or app = ?1) order by 1";
     db.prepare(sql)?.query_map([app], |row| row.get(0))?.collect()
 }
 

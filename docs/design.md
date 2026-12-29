@@ -204,9 +204,10 @@ server compares its problems with the issues and corrects the difference, so a m
 - **The words can't be in an issue,** not even in a private one: it keeps every earlier text and
   [an app can't delete one](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue), so they could go neither after 90 days nor
   when someone asks. When the report is deleted, its issue stays, and the dashboard says for its number that the report is gone.
-- **The number is GitHub's own,** which it never gives twice and nobody can edit. One of ours could be given again after a restored backup,
-  and an old issue would lead to what someone else wrote. A random mark, hidden in the issue, tells a
-  restored server which report it is about. If someone copied it into a second issue by then, neither leads to a report.
+- **The number is GitHub's own,** which nobody can edit and a repository never gives twice. The repository is known by GitHub's ID, as one that
+  was deleted and made anew counts from 1 again. A number of ours could be given again after a restored backup, and an old issue would lead
+  to what someone else wrote. A random mark, hidden in the issue, tells a restored server which report it is about. If someone copied it
+  into a second issue by then, neither leads to a report.
 
 ## Stores and law
 

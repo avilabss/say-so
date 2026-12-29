@@ -621,7 +621,8 @@ mod tests {
         store.announce("example", "1.4.0", &[], 0).unwrap();
         let sql = "insert into reports(id, day, app, version, kind, body, mark) values('a', '2026-10-01', 'example', '1', 'problem', '{}', 'm')";
         store.db.execute(sql, []).unwrap();
-        store.issue_opened("me/example", "written m", "example", 40, "", "2026-10-02", 0).unwrap();
+        store.repository_is(1, "me/example").unwrap();
+        store.issue_opened(1, 40, "example", "written m", "", "2026-10-02", 0).unwrap();
         assert!(matches!(told(&store.db, "me/example", 40).unwrap(), Told::Here(id) if id == "a"));
         assert!(matches!(told(&store.db, "me/example", 41).unwrap(), Told::Unknown));
         assert!(matches!(told(&store.db, "me/other", 40).unwrap(), Told::Unknown));

@@ -50,7 +50,7 @@ impl Receiver {
         self.delivery.lock().unwrap_or_else(PoisonError::into_inner) // It protects nothing that could be half done
     }
 
-    /// Waits for a delivery, so up to half a minute.
+    /// Waits while something is on its way, mostly for one request, which is given up after half a minute.
     pub fn forget(&self, id: &str) -> rusqlite::Result<bool> {
         let _alone = self.delivery();
         self.store().forget(id, &self.today())

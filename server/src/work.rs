@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(number(&receiver, "select count(*) from problems"), 0);
         work.round(TODAY + Duration::days(7)).unwrap();
         assert_eq!(number(&receiver, "select count(*) from problems where not named"), 1);
-        assert!(receiver.store().without_issue("example", "me/example").unwrap().is_none());
+        assert!(receiver.store().without_issue("example", 1).unwrap().is_none());
     }
 
     #[test]
@@ -208,7 +208,7 @@ mod tests {
             let mut store = receiver.store();
             let id: String = store.db.query_row("select id from problems", [], |row| row.get(0)).unwrap();
             if issue {
-                store.issue_opened("me/example", &id, "example", 1, "", "2026-12-28", 0).unwrap();
+                store.issue_opened(1, 1, "example", &id, "", "2026-12-28", 0).unwrap();
             }
             assert!(store.forget(ID, "2026-12-28").unwrap());
             drop(store);

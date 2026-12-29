@@ -56,15 +56,30 @@ create table if not exists problems(
     first text not null, last text not null, n integer not null, notes integer not null) without rowid;
 create table if not exists reported(
     problem text, version text, system text, n integer not null, primary key(problem, version, system)) without rowid;
+-- By GitHub's own ID, as one that is deleted and made anew has the same name, and its issues begin at 1 again
+create table if not exists repositories(id integer primary key, name text not null unique); -- owner/name
+-- Each one that we opened, also if nobody knows any more what it is about, as it counts for its day
 create table if not exists issues(
-    repository text, about text, -- a problem's id, or 'written ' and the mark of a report that a person wrote
-    app text not null,
-    number integer, -- null if two issues have the mark of the same report
+    repository integer, number integer,
+    app text, -- null if its text doesn't tell
+    about text, -- a problem's id, or 'written ' and the mark of a report that a person wrote. Null as above
+    certain integer not null, -- 0 if only its text tells what it is about, which people can edit
     opened text not null, body text not null,
     written integer not null, -- when, in seconds since 1970, as is the next
     closed integer, -- null while it is open
     settled integer not null, -- closed as not planned or as a double, so it stays closed
-    primary key(repository, about), unique(repository, number)) without rowid;
+    primary key(repository, number)) without rowid;
+create index if not exists issues_by_about on issues(about);
+create index if not exists issues_by_day on issues(opened);
+-- Those that lead to what they are about, in repositories that are still there. A report has one issue, and a problem one in each
+-- repository. If the texts of two name the same, someone copied it, and nobody knows which of them it is
+create view if not exists known_issues as
+    select name as repository, repository as repository_id, number, app, about, opened, body, written, closed, settled
+    from issues join repositories on id = repository
+    where about is not null and (certain or not exists(
+        select 1 from issues as other where other.about = issues.about
+        and (other.repository <> issues.repository and issues.about like 'written %'
+            or other.repository = issues.repository and other.number <> issues.number)));
 ";
 
 /// For counts of a version that nobody announced. No release may have this name

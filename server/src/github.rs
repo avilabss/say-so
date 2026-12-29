@@ -35,7 +35,7 @@ pub struct Bridge {
     author: Option<String>,
     /// When a repository was last read whole, so that only what changed since has to be read. Not kept over a restart, which so
     /// reads everything once more
-    read: HashMap<String, i64>,
+    read: HashMap<i64, i64>,
     /// GitHub asked to be left alone until then
     not_before: i64,
     /// So that each begins with another repository
@@ -59,6 +59,8 @@ impl<E: std::error::Error> From<E> for Trouble {
 #[derive(Deserialize)]
 struct Token {
     token: String,
+    /// The one that we asked for
+    repositories: Vec<Numbered>,
 }
 
 #[derive(Deserialize)]
@@ -121,7 +123,7 @@ impl Bridge {
         let mut read = vec![];
         for repository in &repositories {
             match self.read_and_open(receiver, repository, now, &mut changes) {
-                Ok(token) => read.push((repository, token)),
+                Ok(at) => read.push(at),
                 Err(trouble) => {
                     if self.note(trouble, repository, &mut troubles) {
                         return Err(troubles.join("; "));
@@ -130,9 +132,9 @@ impl Bridge {
             }
         }
         // After every new one, for the same reason
-        for (repository, token) in &read {
-            if let Err(trouble) = self.write_changes(receiver, repository, token, seconds, &mut changes)
-                && self.note(trouble, repository, &mut troubles)
+        for at in &read {
+            if let Err(trouble) = self.write_changes(receiver, at, seconds, &mut changes)
+                && self.note(trouble, at.name, &mut troubles)
             {
                 break;
             }
@@ -155,14 +157,14 @@ impl Bridge {
     }
 
     /// Reads a repository before anything is written there. So an issue whose opening was never confirmed is found, and one that a
-    /// restored backup doesn't know, with its day. Returns the token for the rest of the round.
-    fn read_and_open(
+    /// restored backup doesn't know, with its day.
+    fn read_and_open<'a>(
         &mut self,
         receiver: &Receiver,
-        repository: &str,
+        name: &'a str,
         now: OffsetDateTime,
         changes: &mut usize,
-    ) -> Result<String, Trouble> {
+    ) -> Result<Repository<'a>, Trouble> {
         let us = self.sign(now)?;
         let author = match &self.author {
             Some(author) => author.clone(),
@@ -171,39 +173,36 @@ impl Bridge {
                 self.author.insert(format!("{}[bot]", ourselves.slug)).clone()
             }
         };
-        let at: Numbered = self.get(&us, &format!("repos/{repository}/installation"))?;
+        let installed: Numbered = self.get(&us, &format!("repos/{name}/installation"))?;
         // For this repository and an hour, with no more rights than needed
-        let (_, name) = repository.split_once('/').expect("the settings are checked");
-        let limits = json!({ "repositories": [name], "permissions": { "issues": "write" } });
-        let token: Token = self.post(&us, &format!("app/installations/{}/access_tokens", at.id), &limits)?;
+        let (_, short) = name.split_once('/').expect("the settings are checked");
+        let limits = json!({ "repositories": [short], "permissions": { "issues": "write" } });
+        let token: Token = self.post(&us, &format!("app/installations/{}/access_tokens", installed.id), &limits)?;
+        let id = token.repositories.first().ok_or_else(|| Trouble::Other("GitHub didn't tell its number".into()))?.id;
+        let at = Repository { id, name, token: token.token };
+        // Before anything is opened there, or a number could lead to what the old one of this name had
+        receiver.store().repository_is(at.id, name)?;
 
-        let since = self.read.get(repository).copied().unwrap_or(0);
-        self.read_issues(receiver, repository, &token.token, &author, since, now.unix_timestamp())?;
-        // All that was read is kept, whatever fails below. A minute less, as their clock and ours can differ
-        self.read.insert(repository.into(), now.unix_timestamp() - 60);
+        let since = self.read.get(&at.id).copied().unwrap_or(0);
+        self.read_issues(receiver, &at, &author, since, now.unix_timestamp())?;
+        // All that was read is kept, whatever fails below. Each issue that is opened is kept at once too, and one without an answer
+        // ends this visit and is found in the next. A minute less, as their clock and ours can differ
+        self.read.insert(at.id, now.unix_timestamp() - 60);
 
         let today = now.date().format(DAY)?;
-        let mut visit =
-            Visit { bridge: self, receiver, repository, token: &token.token, now: now.unix_timestamp(), today, changes };
-        for (app, _) in self.settings.issues.iter().filter(|(_, known)| known == repository) {
+        let mut visit = Visit { bridge: self, receiver, at: &at, now: now.unix_timestamp(), today, changes };
+        for (app, _) in self.settings.issues.iter().filter(|(_, known)| known == name) {
             visit.open_written(app)?;
             visit.open_new(app)?;
         }
-        Ok(token.token)
+        Ok(at)
     }
 
-    fn write_changes(
-        &self,
-        receiver: &Receiver,
-        repository: &str,
-        token: &str,
-        now: i64,
-        most: &mut usize,
-    ) -> Result<(), Trouble> {
+    fn write_changes(&self, receiver: &Receiver, at: &Repository, now: i64, most: &mut usize) -> Result<(), Trouble> {
         // Not in the loop's head, which would keep the store locked for all of the loop
-        let issues = receiver.store().issues(repository)?;
+        let issues = receiver.store().issues(at.id)?;
         for issue in issues {
-            let is_here = |(app, known): &(String, String)| *app == issue.app && known == repository;
+            let is_here = |(app, known): &(String, String)| *app == issue.app && known == at.name;
             if *most == 0 || issue.closed && !issue.came_back || !self.settings.issues.iter().any(is_here) {
                 continue; // The last if the app has moved to another repository
             }
@@ -217,10 +216,10 @@ impl Bridge {
                 change["state"] = "open".into();
             }
             *most -= 1;
-            match self.patch(token, &format!("repos/{repository}/issues/{}", issue.number), &change) {
-                Ok(()) => receiver.store().issue_written(repository, &issue.about, &text, now)?,
+            match self.patch(&at.token, &format!("repos/{}/issues/{}", at.name, issue.number), &change) {
+                Ok(()) => receiver.store().issue_written(at.id, issue.number, &text, now)?,
                 // Someone didn't want it, which is as good as "not planned"
-                Err(Trouble::Gone) => receiver.store().issue_is(repository, issue.number, Some(now), true)?,
+                Err(Trouble::Gone) => receiver.store().issue_is(at.id, issue.number, Some(now), true)?,
                 Err(trouble) => return Err(trouble),
             }
         }
@@ -229,23 +228,16 @@ impl Bridge {
 
     /// Learns which issues were closed or opened, and finds those that we opened but don't remember. So this also puts right what
     /// a restored backup doesn't know: `since` is then the beginning.
-    fn read_issues(
-        &self,
-        receiver: &Receiver,
-        repository: &str,
-        token: &str,
-        author: &str,
-        since: i64,
-        now: i64,
-    ) -> Result<(), Trouble> {
+    fn read_issues(&self, receiver: &Receiver, at: &Repository, author: &str, since: i64, now: i64) -> Result<(), Trouble> {
         let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
-        let mut found = vec![];
         for page in 1.. {
             // By the day of opening, which never changes: one that is changed meanwhile would move, and another slip past us
             let address = format!(
-                "repos/{repository}/issues?state=all&sort=created&direction=asc&since={since}&per_page={PAGE}&page={page}"
+                "repos/{}/issues?state=all&sort=created&direction=asc&since={since}&per_page={PAGE}&page={page}",
+                at.name
             );
-            let listed: Vec<Listed> = self.get(token, &address)?;
+            let listed: Vec<Listed> = self.get(&at.token, &address)?;
+            let mut found = vec![];
             for issue in &listed {
                 // Anyone can write our mark into an issue of their own
                 if issue.user.as_ref().is_none_or(|user| user.login != author) {
@@ -262,12 +254,11 @@ impl Bridge {
                     settled: matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate")),
                 });
             }
+            receiver.store().issues_found(at.id, &found, now)?;
             if listed.len() < PAGE {
                 break;
             }
         }
-        // Only now, as two on different pages can have the same mark
-        receiver.store().issues_found(repository, &found, now)?;
         Ok(())
     }
 
@@ -304,12 +295,20 @@ impl Bridge {
     }
 }
 
+/// For the rest of a round
+struct Repository<'a> {
+    /// Another one if it was deleted and made anew, whose issues begin at 1 again
+    id: i64,
+    /// owner/name
+    name: &'a str,
+    token: String,
+}
+
 /// Opens issues in one repository in one round
 struct Visit<'a> {
     bridge: &'a Bridge,
     receiver: &'a Receiver,
-    repository: &'a str,
-    token: &'a str,
+    at: &'a Repository<'a>,
     now: i64,
     /// As far as we know. GitHub says it with each issue that it opens, and a round can go on past midnight
     today: String,
@@ -324,7 +323,7 @@ impl Visit<'_> {
         while self.today == begun && self.left(app, false)? > 0 {
             // One at a time, and nobody can delete its reports until it is known to have an issue
             let alone = self.receiver.delivery();
-            let Some(problem) = self.receiver.store().without_issue(app, self.repository)? else { break };
+            let Some(problem) = self.receiver.store().without_issue(app, self.at.id)? else { break };
             let text = body(&problem, &self.receiver.store().seen(&problem.id)?);
             self.open(app, &problem.id, &title(&problem.title), &text)?;
             drop(alone);
@@ -358,9 +357,9 @@ impl Visit<'_> {
     fn open(&mut self, app: &str, about: &str, title: &str, text: &str) -> Result<(), Trouble> {
         let issue = json!({ "title": title, "body": text });
         *self.changes -= 1;
-        let opened: Opened = self.bridge.post(self.token, &format!("repos/{}/issues", self.repository), &issue)?;
+        let opened: Opened = self.bridge.post(&self.at.token, &format!("repos/{}/issues", self.at.name), &issue)?;
         self.today = day(&opened.created_at)?;
-        self.receiver.store().issue_opened(self.repository, about, app, opened.number, text, &self.today, self.now)?;
+        self.receiver.store().issue_opened(self.at.id, opened.number, app, about, text, &self.today, self.now)?;
         Ok(())
     }
 }
@@ -463,6 +462,8 @@ mod tests {
     #[derive(Default)]
     struct There {
         issues: Vec<Value>,
+        /// How often its repositories were made anew
+        made_anew: usize,
         public_key: Vec<u8>,
         /// When it opens issues
         today: &'static str,
@@ -500,7 +501,9 @@ mod tests {
                 let (signed, proof) = token.rsplit_once('.').unwrap();
                 let key = signature::UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, &there.public_key);
                 key.verify(signed.as_bytes(), &BASE64_URL_SAFE_NO_PAD.decode(proof).unwrap()).expect("signed with our key");
-                Json(json!({ "id": 7, "slug": "say-so", "token": "for-an-hour" })).into_response()
+                let name = body["repositories"][0].as_str().unwrap_or_default();
+                let id = name.bytes().fold(there.made_anew, |id, byte| id * 256 + usize::from(byte));
+                Json(json!({ "id": 7, "slug": "say-so", "token": "for-an-hour", "repositories": [{ "id": id }] })).into_response()
             }
             _ if token != "for-an-hour" => StatusCode::UNAUTHORIZED.into_response(),
             ("GET", ["repos", _, name, "issues"]) => {
@@ -886,10 +889,48 @@ mod tests {
         let mut trial = Trial::new();
         trial.write("2026-12-26", "one");
         trial.round(NOW).unwrap();
-        trial.there.lock().unwrap().issues.clear();
+        trial.writes();
         let second = trial.write("2026-12-27", "two");
+        {
+            let mut there = trial.there.lock().unwrap();
+            there.issues.clear();
+            there.made_anew += 1;
+            there.loses_answer = true;
+        }
+        trial.round(NOW).unwrap_err();
+        assert_eq!(trial.find(1), None, "not the first report, which had this number in the old one");
         trial.round(NOW).unwrap();
         assert_eq!(trial.find(1), Some(second));
+        assert_eq!(trial.writes(), 1, "the first one had its issue");
+    }
+
+    #[test]
+    fn a_repository_can_get_another_name() {
+        let mut trial = Trial::new();
+        let id = trial.write("2026-12-27", "Hi");
+        trial.round(NOW).unwrap();
+        trial.receiver.store().repository_is(1, "me/example").unwrap();
+        assert_eq!(trial.find(1), None);
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.find(1), Some(id));
+    }
+
+    #[test]
+    fn an_issue_counts_for_its_day_whatever_its_text_says_now() {
+        for copied in [true, false] {
+            let mut trial = Trial::new();
+            (0..7).for_each(|_| _ = trial.write("2026-12-27", "Hi"));
+            (0..7).for_each(|i| trial.report(&format!("example::crash{i}"), "1.4.0"));
+            trial.round(NOW).unwrap();
+            assert_eq!(trial.writes(), 10);
+            let second = trial.issue(2)["body"].clone();
+            trial.there.lock().unwrap().issues[0]["body"] = if copied { second } else { "".into() };
+            trial.receiver.store().db.execute("delete from issues", []).unwrap();
+            trial.restart();
+            trial.round(NOW).unwrap();
+            assert_eq!(trial.writes(), 0, "copied: {copied}");
+            assert_eq!(trial.receiver.store().opened("example", "2026-12-28").unwrap().written, 5, "copied: {copied}");
+        }
     }
 
     #[test]
