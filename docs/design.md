@@ -63,8 +63,9 @@ library of 168 KB (**m**).
 - **MetricKit doesn't need "Share With App Developers".** An iPhone 8 with that switch off still delivered (**m**). On the Mac
   it was on, so there we don't know.
 - **MetricKit's gaps (**m**).** The process of iOS 16 that writes crash records learns of a new app only when it starts again, so
-  the first crashes after installing can be missed there. An overflow of the stack comes without a stack from iOS 16. The records
-  leave out the files' names, so the crate looks them up by UUID among the files that are loaded at the next start.
+  the first crashes after installing can be missed there. It also rounds the time of a crash down to the minute. An overflow of the
+  stack comes without a stack from iOS 16. The records leave out the files' names, so the crate looks them up by UUID among the
+  files that are loaded at the next start.
 - **WinUI ends the app by itself (**m**).** An exception after an `await` on its thread reaches neither .NET's handler nor WinUI's own:
   its message loop [ends the process first](https://github.com/microsoft/microsoft-ui-xaml/issues/5568). The thread's
   `SynchronizationContext` sees it before that. What is put straight into its `DispatcherQueue`, and native faults on that thread, only
@@ -89,7 +90,8 @@ library of 168 KB (**m**).
   is asked about, sent or forgotten by the choice of its time, whatever the clock said. Each start has a random number that goes with its notes
   and with Android's record, and stays on the device. Windows' log names the process. MetricKit has only the second, so with
   "Always" a crash is sent without a question only if our signal handler left its mark in that second, and it tells
-  of no other crash around then. Any other crash and every hang is asked about.
+  of no other crash around then. Any other crash and every hang is asked about. That is each crash on iOS 16, which has only the minute:
+  another start may have crashed in it, under another choice.
 - **A test build** with the same application ID but its own folder doesn't know the numbers of the other's starts, so each sees only its own crashes.
   With MetricKit there is no way to tell, so there only another bundle ID helps.
 - **The crate's notes are read before the system's records,** and stay until their reports are written down. An app that crashes soon again may

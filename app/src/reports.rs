@@ -160,24 +160,28 @@ impl Reports {
     /// Only our mark is certain, and only for one record, if it `is_alone` in telling of a crash around then. By the time it could also be
     /// another start's, if the clock was put back in between. Then a "Never" in any of them counts, and an "Always" isn't enough to send
     /// it without a question.
+    ///
+    /// iOS 16 only tells the minute, with 0 seconds, and a newer system does so by chance. Several starts can have crashed in a minute, so
+    /// then it is always a question, and only our mark says that a start crashed.
     #[cfg(any(target_vendor = "apple", test))]
     pub fn recorded(&mut self, second: i64, is_hang: bool, is_alone: bool, this: &str) -> Option<Reporting> {
+        let is_minute = second % 60 == 0;
         // The record is made after the mark, so its second can be the next one
         let is_then = |at: Option<i64>| at.is_some_and(|at| (second - 1..=second).contains(&(at / 1000)));
         let mut others: Vec<_> = self.starts.iter_mut().rev().filter(|start| start.id != this).collect();
         if !is_hang && let Some(i) = others.iter().position(|start| is_then(start.marked_at)) {
             others[i].marked_at = None;
-            if is_alone {
+            if is_alone && !is_minute {
                 return Some(others[i].choice);
             }
         }
         let least = others.iter().map(|start| start.least).fold(Reporting::Ask, Reporting::least);
         // Told again, or with others. Another start may only have been a quick look
         let is_known = others.iter().any(|start| is_then(start.crashed_at));
-        let latest = second * 1000 + 999; // A start is before its crash
+        let latest = (second + if is_minute { 59 } else { 0 }) * 1000 + 999; // A start is before its crash
         match others.iter_mut().find(|start| start.at <= latest) {
             // Where there was no stack left to mark it on
-            Some(start) if !is_hang && !is_known => start.crashed_at = Some(latest),
+            Some(start) if !is_hang && !is_known && !is_minute => start.crashed_at = Some(latest),
             None if latest < self.seen => return None,
             _ => {}
         }
@@ -330,6 +334,8 @@ mod tests {
 
     /// Noon on 2026-12-28, the day after the samples
     const NOW: i64 = 20_815 * 24 * HOUR + 12 * HOUR;
+    /// Not a full minute, which is all that iOS 16 tells
+    const AT: i64 = NOW + 1;
 
     fn crash(id: &str, kind: &str) -> Message {
         let day = "2026-12-27".into();
@@ -460,7 +466,7 @@ mod tests {
 
     #[test]
     fn metrickit_tells_of_the_start_before() {
-        let second = NOW * 1000;
+        let second = AT * 1000;
         let started = |starts: &[i64]| {
             let mut reports = Reports { seen: second - 5000, ..Default::default() };
             starts.iter().zip(["a", "b", "c"]).for_each(|(at, id)| {
@@ -472,44 +478,44 @@ mod tests {
         // The first one left its mark, and the second was a quick look within the same second
         let mut reports = started(&[-1000, 700, 1200]);
         reports.marked(second + 200);
-        reports.recorded(NOW, false, true, "c");
+        reports.recorded(AT, false, true, "c");
         assert_eq!(failed(&reports), [true, false, false]);
         // Told together with another crash, and once more
         let mut reports = started(&[-1000, 700, 1200]);
         reports.marked(second + 200);
-        reports.recorded(NOW, false, false, "c");
-        reports.recorded(NOW, false, false, "c");
+        reports.recorded(AT, false, false, "c");
+        reports.recorded(AT, false, false, "c");
         assert_eq!(failed(&reports), [true, false, false]);
         // Without a mark, and told at once in the next start
         let mut reports = started(&[200, 700]);
-        reports.recorded(NOW, false, true, "b");
+        reports.recorded(AT, false, true, "b");
         assert_eq!(failed(&reports), [true, false]);
         // A hang isn't the end
         let mut reports = started(&[200, 700]);
-        assert_eq!(reports.recorded(NOW, true, true, "b"), Some(Reporting::Ask));
+        assert_eq!(reports.recorded(AT, true, true, "b"), Some(Reporting::Ask));
         assert_eq!(failed(&reports), [false, false]);
-        assert_eq!(reports.recorded(NOW - 60, false, true, "b"), None, "from before this installation");
+        assert_eq!(reports.recorded(AT - 60, false, true, "b"), None, "from before this installation");
     }
 
     #[test]
     fn metrickit_alone_is_no_proof_of_a_yes() {
         use Reporting::*;
         let mut reports = Reports { reporting: Always, ..Default::default() };
-        reports.begin(start("a", NOW * 1000));
-        reports.begin(start("b", NOW * 1000 + 5000));
-        assert_eq!(reports.recorded(NOW, false, true, "b"), Some(Ask));
-        assert_eq!(reports.recorded(NOW - 9999, false, true, "b"), Some(Ask), "perhaps of an earlier installation");
+        reports.begin(start("a", AT * 1000));
+        reports.begin(start("b", AT * 1000 + 5000));
+        assert_eq!(reports.recorded(AT, false, true, "b"), Some(Ask));
+        assert_eq!(reports.recorded(AT - 9999, false, true, "b"), Some(Ask), "perhaps of an earlier installation");
         let mut marked = Reports { reporting: Always, ..Default::default() };
-        marked.begin(start("a", NOW * 1000));
-        marked.marked(NOW * 1000 + 900);
-        marked.begin(start("b", NOW * 1000 + 5000));
+        marked.begin(start("a", AT * 1000));
+        marked.marked(AT * 1000 + 900);
+        marked.begin(start("b", AT * 1000 + 5000));
         let several = marked.clone();
-        assert_eq!(marked.recorded(NOW + 1, true, true, "b"), Some(Ask), "it may have hung before the person chose");
-        assert_eq!(marked.recorded(NOW + 1, false, true, "b"), Some(Always));
-        assert_eq!(marked.recorded(NOW + 1, false, true, "b"), Some(Ask), "a start crashes only once");
+        assert_eq!(marked.recorded(AT + 1, true, true, "b"), Some(Ask), "it may have hung before the person chose");
+        assert_eq!(marked.recorded(AT + 1, false, true, "b"), Some(Always));
+        assert_eq!(marked.recorded(AT + 1, false, true, "b"), Some(Ask), "a start crashes only once");
         let mut marked = several;
-        assert_eq!(marked.recorded(NOW + 1, false, false, "b"), Some(Ask), "nobody knows which of them it is");
-        assert_eq!(marked.recorded(NOW + 1, false, false, "b"), Some(Ask));
+        assert_eq!(marked.recorded(AT + 1, false, false, "b"), Some(Ask), "nobody knows which of them it is");
+        assert_eq!(marked.recorded(AT + 1, false, false, "b"), Some(Ask));
 
         // The first one crashes under "Never", without a mark. Then the clock is put back, but the starts are still in order
         let mut reports = Reports { reporting: Never, ..Default::default() };
@@ -520,6 +526,46 @@ mod tests {
         assert_eq!(reports.recorded(1061, false, true, "c"), Some(Never));
         reports.begin(start("d", 1_070_000));
         assert_eq!(reports.recorded(1061, false, true, "d"), Some(Never), "told twice");
+    }
+
+    #[test]
+    fn a_time_without_seconds_is_the_whole_minute_and_always_a_question() {
+        use Reporting::*;
+        for (before, asked) in [(Always, Ask), (Ask, Ask), (Never, Never)] {
+            // The first start of this installation, 20 seconds into the minute that the record names
+            let mut reports = Reports { seen: NOW * 1000 + 20_000, reporting: before, ..Default::default() };
+            reports.begin(start("a", NOW * 1000 + 20_000));
+            reports.reporting = Always;
+            reports.begin(start("b", NOW * 1000 + 40_000));
+            let mut marked = reports.clone();
+            assert_eq!(reports.recorded(NOW, false, true, "b"), Some(asked), "not dropped");
+            assert_eq!(reports.starts[0].crashed_at, None, "it may have been another");
+            assert_eq!(reports.recorded(NOW - 60, false, true, "b"), None, "from before this installation");
+            (marked.starts[0].crashed_at, marked.starts[0].marked_at) = (Some(NOW * 1000 + 33_000), Some(NOW * 1000 + 33_000));
+            assert_eq!(marked.recorded(NOW, false, true, "b"), Some(asked));
+        }
+
+        // Also with a mark in that very second, as on iOS 16 the record can still be of another crash
+        let mut reports = Reports { reporting: Always, ..Default::default() };
+        reports.begin(start("a", NOW * 1000 - 5000));
+        reports.marked(NOW * 1000 + 100);
+        reports.begin(start("b", NOW * 1000 + 5000));
+        assert_eq!(reports.recorded(NOW, false, true, "b"), Some(Ask));
+
+        // A newer system tells the second, also of a crash in a minute's first one. Another crash in that minute keeps its own mark
+        for order in [[NOW, NOW + 30], [NOW + 30, NOW]] {
+            let mut reports = Reports { reporting: Never, ..Default::default() };
+            reports.begin(start("a", NOW * 1000 - 5000));
+            reports.marked(NOW * 1000 + 100);
+            reports.reporting = Always;
+            reports.begin(start("b", NOW * 1000 + 20_000));
+            reports.marked(NOW * 1000 + 30_100);
+            reports.begin(start("c", NOW * 1000 + 35_000));
+            for at in order {
+                let choice = if at == NOW { Never } else { Always };
+                assert_eq!(reports.recorded(at, false, true, "c"), Some(choice));
+            }
+        }
     }
 
     #[test]
