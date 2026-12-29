@@ -90,7 +90,8 @@ rsync -t server:say-so/deploy/backups/*.tar.age .
 
 `docker compose ps` shows `backup` as unhealthy when there was none for 26 hours.
 
-**To restore** into an empty setup, do steps 1 to 4 above, with the same `GLITCHTIP_KEY`. Then, from the computer with the key:
+**To restore** into an empty setup, do steps 1 to 4 above, with the same `GLITCHTIP_KEY` but still without the
+lines for [GitHub](#github). Then, from the computer with the key:
 
 ```sh
 age -d -i say-so.key 2026-12-29.tar.age | ssh server 'cd say-so/deploy && docker compose run --rm -T backup restore'
@@ -101,6 +102,9 @@ After that `docker compose up -d`. The users of GlitchTip are in the backup too.
 - **Releases:** announce them again, each with the time it was announced first, such as `"announced":"2026-12-28T10:30:00Z"` next to the
   features. With the time of now, issues that were closed since then would open again for them.
 - **Deleted reports:** run `forget.sh` again for each.
+
+Only then add the lines for GitHub and run `docker compose up -d` again. Before that, a report that was deleted since the backup could get a
+public issue, which stays.
 
 The issues are read again, and known by a hidden line in each, `<!-- say-so ... -->`. Where someone took it out of an issue that was opened after the
 backup, another is opened. For an issue about a report that came after the backup, the dashboard has nothing to show.
