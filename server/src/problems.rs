@@ -191,10 +191,11 @@ impl Store {
             .optional()
     }
 
-    /// How many issues were opened for an app on a day. One whose text doesn't tell what it is about counts for each app, and as
-    /// written, so that no limit is ever passed
+    /// How many issues were opened for an app on a day. One that only its text tells about counts for each app and as written, as people
+    /// can edit that. So for the rest of a day on which a backup was restored there may be fewer new issues, but never too many.
     pub fn opened(&self, app: &str, day: &str) -> Result<Opened> {
-        let sql = "select count(*), count(*) filter (where about is null or about like 'written %') from issues where opened = ? and (app = ? or app is null)";
+        let sql = "select count(*), count(*) filter (where not certain or about like 'written %') from issues
+                   where opened = ? and (app = ? or not certain)";
         self.db.prepare_cached(sql)?.query_row([day, app], |row| Ok(Opened { all: row.get(0)?, written: row.get(1)? }))
     }
 
@@ -247,8 +248,8 @@ impl Store {
         Ok(())
     }
 
-    /// What a repository has. What we know already stays: that is from GitHub's answer when we opened it, and not from a text that can
-    /// be edited since.
+    /// What a repository has, all of it at once: until the last is read, one with a copied mark looks like the only one. What we know
+    /// already stays, so that no later edit changes what a number leads to.
     pub fn issues_found(&self, repository: i64, found: &[Found], now: i64) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         for issue in found {

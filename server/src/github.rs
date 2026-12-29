@@ -230,6 +230,7 @@ impl Bridge {
     /// a restored backup doesn't know: `since` is then the beginning.
     fn read_issues(&self, receiver: &Receiver, at: &Repository, author: &str, since: i64, now: i64) -> Result<(), Trouble> {
         let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
+        let mut found = vec![];
         for page in 1.. {
             // By the day of opening, which never changes: one that is changed meanwhile would move, and another slip past us
             let address = format!(
@@ -237,7 +238,6 @@ impl Bridge {
                 at.name
             );
             let listed: Vec<Listed> = self.get(&at.token, &address)?;
-            let mut found = vec![];
             for issue in &listed {
                 // Anyone can write our mark into an issue of their own
                 if issue.user.as_ref().is_none_or(|user| user.login != author) {
@@ -254,11 +254,11 @@ impl Bridge {
                     settled: matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate")),
                 });
             }
-            receiver.store().issues_found(at.id, &found, now)?;
             if listed.len() < PAGE {
                 break;
             }
         }
+        receiver.store().issues_found(at.id, &found, now)?;
         Ok(())
     }
 
@@ -462,8 +462,10 @@ mod tests {
     #[derive(Default)]
     struct There {
         issues: Vec<Value>,
-        /// How often its repositories were made anew
-        made_anew: usize,
+        /// Their names, each at its ID
+        repositories: Vec<String>,
+        /// Fails once when asked for this page of issues
+        fails_at: Option<usize>,
         public_key: Vec<u8>,
         /// When it opens issues
         today: &'static str,
@@ -502,12 +504,18 @@ mod tests {
                 let key = signature::UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, &there.public_key);
                 key.verify(signed.as_bytes(), &BASE64_URL_SAFE_NO_PAD.decode(proof).unwrap()).expect("signed with our key");
                 let name = body["repositories"][0].as_str().unwrap_or_default();
-                let id = name.bytes().fold(there.made_anew, |id, byte| id * 256 + usize::from(byte));
+                let id = there.repositories.iter().position(|known| known == name).unwrap_or_else(|| {
+                    there.repositories.push(name.into());
+                    there.repositories.len() - 1
+                });
                 Json(json!({ "id": 7, "slug": "say-so", "token": "for-an-hour", "repositories": [{ "id": id }] })).into_response()
             }
             _ if token != "for-an-hour" => StatusCode::UNAUTHORIZED.into_response(),
             ("GET", ["repos", _, name, "issues"]) => {
                 let (page, size): (usize, usize) = (asked["page"].parse().unwrap(), asked["per_page"].parse().unwrap());
+                if there.fails_at.take_if(|at| *at == page).is_some() {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
                 Json(
                     there
                         .issues
@@ -739,7 +747,7 @@ mod tests {
         trial.receiver.store().db.execute("delete from issues", []).unwrap();
         trial.restart();
         trial.round(tomorrow + HOUR).unwrap();
-        assert_eq!((trial.writes(), written(&trial, "2026-12-29")), (0, 5));
+        assert_eq!((trial.writes(), written(&trial, "2026-12-29")), (0, 10), "only their texts say which were written");
     }
 
     #[test]
@@ -894,7 +902,8 @@ mod tests {
         {
             let mut there = trial.there.lock().unwrap();
             there.issues.clear();
-            there.made_anew += 1;
+            there.repositories.clear();
+            there.repositories.push("another".into());
             there.loses_answer = true;
         }
         trial.round(NOW).unwrap_err();
@@ -909,28 +918,69 @@ mod tests {
         let mut trial = Trial::new();
         let id = trial.write("2026-12-27", "Hi");
         trial.round(NOW).unwrap();
-        trial.receiver.store().repository_is(1, "me/example").unwrap();
-        assert_eq!(trial.find(1), None);
+        trial.receiver.store().db.execute("update repositories set name = 'me/before'", []).unwrap();
         trial.round(NOW).unwrap();
         assert_eq!(trial.find(1), Some(id));
+        assert!(matches!(told(&trial.receiver.store().db, "me/before", 1).unwrap(), Told::Unknown));
     }
 
     #[test]
     fn an_issue_counts_for_its_day_whatever_its_text_says_now() {
-        for copied in [true, false] {
+        for text in ["", "another written one", "a crash", "<!-- say-so other written 0123456789abcdef -->"] {
             let mut trial = Trial::new();
             (0..7).for_each(|_| _ = trial.write("2026-12-27", "Hi"));
             (0..7).for_each(|i| trial.report(&format!("example::crash{i}"), "1.4.0"));
             trial.round(NOW).unwrap();
             assert_eq!(trial.writes(), 10);
-            let second = trial.issue(2)["body"].clone();
-            trial.there.lock().unwrap().issues[0]["body"] = if copied { second } else { "".into() };
+            let now = match text {
+                "another written one" => trial.issue(2)["body"].clone(),
+                "a crash" => trial.issue(10)["body"].clone(),
+                _ => text.into(),
+            };
+            trial.there.lock().unwrap().issues[0]["body"] = now;
             trial.receiver.store().db.execute("delete from issues", []).unwrap();
             trial.restart();
             trial.round(NOW).unwrap();
-            assert_eq!(trial.writes(), 0, "copied: {copied}");
-            assert_eq!(trial.receiver.store().opened("example", "2026-12-28").unwrap().written, 5, "copied: {copied}");
+            assert_eq!(trial.writes(), 0, "{text}");
         }
+    }
+
+    #[test]
+    fn a_repository_that_was_read_in_part_leads_nowhere_yet() {
+        let mut trial = Trial::new();
+        trial.write("2026-12-27", "Hi");
+        trial.round(NOW).unwrap();
+        // The first of 101 has the mark of the last
+        {
+            let mut there = trial.there.lock().unwrap();
+            let ours = there.issues[0].clone();
+            there.issues = (1..=PAGE + 1)
+                .map(|number| {
+                    let mut issue = ours.clone();
+                    issue["number"] = number.into();
+                    if !(number == 1 || number == PAGE + 1) {
+                        issue["body"] = "".into();
+                    }
+                    issue
+                })
+                .collect();
+            there.fails_at = Some(2);
+        }
+        trial.receiver.store().db.execute("delete from issues", []).unwrap();
+        trial.restart();
+        trial.round(NOW).unwrap_err();
+        assert_eq!(trial.find(1), None);
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.find(1), trial.find(101)), (None, None));
+    }
+
+    #[test]
+    fn a_repository_has_one_name_in_any_spelling() {
+        let mut trial = Trial::new();
+        trial.write("2026-12-27", "Hi");
+        trial.round(NOW).unwrap();
+        trial.receiver.store().repository_is(99, "Me/Example").unwrap();
+        assert_eq!(trial.find(1), None, "that one is gone");
     }
 
     #[test]

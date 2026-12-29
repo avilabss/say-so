@@ -3,7 +3,7 @@ use crate::messages::{Count, First, Report};
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use std::path::Path;
 
-/// Google's data safety form counts deletion within 90 days as a way for people to have data deleted
+/// Long enough to see whether a new version solved a problem. GlitchTip has the same in compose.yml, and backups keep them for longer
 const KEEP_REPORTS_DAYS: i64 = 90;
 /// Keeps invented reports from filling the disk of a small server. At 6 KB each, 4 of them names, that is 350,000
 pub const MOST_REPORT_BYTES: i64 = 2 << 30;
@@ -57,7 +57,7 @@ create table if not exists problems(
 create table if not exists reported(
     problem text, version text, system text, n integer not null, primary key(problem, version, system)) without rowid;
 -- By GitHub's own ID, as one that is deleted and made anew has the same name, and its issues begin at 1 again
-create table if not exists repositories(id integer primary key, name text not null unique); -- owner/name
+create table if not exists repositories(id integer primary key, name text not null unique collate nocase); -- owner/name, in any spelling
 -- Each one that we opened, also if nobody knows any more what it is about, as it counts for its day
 create table if not exists issues(
     repository integer, number integer,
@@ -80,6 +80,21 @@ create view if not exists known_issues as
         select 1 from issues as other where other.about = issues.about
         and (other.repository <> issues.repository and issues.about like 'written %'
             or other.repository = issues.repository and other.number <> issues.number)));
+";
+
+/// Goes up with each change of tables that a database may have already
+const VERSION: i64 = 1;
+/// From 0, before the tables are made. Nothing of the issues is lost, as they are read from GitHub again
+const BEFORE_1: &str = "
+alter table reports rename to old_reports;
+drop index reports_by_day; drop index reports_by_problem; drop index reports_waiting; drop index reports_to_pass_on;
+drop table issues;
+";
+/// And after. SQLite can't add a column whose default is random, so the reports are copied, and each gets its mark
+const AFTER_1: &str = "
+insert into reports(row, id, day, app, version, kind, body, named, problem, passed_on)
+    select row, id, day, app, version, kind, body, named, problem, passed_on from old_reports;
+drop table old_reports;
 ";
 
 /// For counts of a version that nobody announced. No release may have this name
@@ -137,7 +152,18 @@ impl Store {
     fn ready(db: Connection) -> Result<Store> {
         // With a write-ahead log, "normal" can lose the last moment in a power cut but never harms the file
         db.execute_batch("pragma journal_mode = wal; pragma synchronous = normal;")?;
-        db.execute_batch(TABLES)?;
+        let tx = db.unchecked_transaction()?;
+        let version: i64 = tx.query_row("pragma user_version", [], |row| row.get(0))?;
+        let is_old = version == 0 && tx.table_exists(None, "reports")?; // A new one says 0 too
+        if is_old {
+            tx.execute_batch(BEFORE_1)?;
+        }
+        tx.execute_batch(TABLES)?;
+        if is_old {
+            tx.execute_batch(AFTER_1)?;
+        }
+        tx.pragma_update(None, "user_version", VERSION)?;
+        tx.commit()?;
         db.set_prepared_statement_cache_capacity(64); // Usually 16, and there are more statements than that below
         let report_bytes = report_bytes(&db)?;
         Ok(Store { db, report_bytes })
@@ -326,4 +352,56 @@ fn known_version(db: &Connection, app: &str, version: &str) -> Result<bool> {
         .query_row([app, version], |_| Ok(()))
         .optional()?
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_of_the_first_version_is_brought_up_to_date() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("say-so.db");
+        let old = Connection::open(&file).unwrap();
+        old.execute_batch(
+            "create table reports(
+                 row integer primary key autoincrement,
+                 id text not null unique, day text not null, app text not null, version text not null, kind text not null, body text not null,
+                 named text, problem text, passed_on integer not null default 0);
+             create index reports_by_day on reports(day);
+             create index reports_by_problem on reports(problem);
+             create index reports_waiting on reports(day) where named is null;
+             create index reports_to_pass_on on reports(day) where passed_on = 0;
+             create table issues(
+                 repository text, about text, app text not null, number integer not null, opened text not null, body text not null,
+                 written integer not null, closed integer, settled integer not null, primary key(repository, about)) without rowid;
+             insert into reports values(3, 'a', '2026-12-28', 'example', '1', 'fault', '{}', '[]', 'p', 1);
+             insert into reports values(7, 'b', '2026-12-29', 'example', '1', 'problem', '{}', null, null, 0);",
+        )
+        .unwrap();
+        drop(old);
+        let read = || {
+            let store = Store::open(&file).unwrap();
+            let mut all = store
+                .db
+                .prepare("select row, id, day, app, version, kind, body, named, problem, passed_on, mark from reports")
+                .unwrap();
+            let all =
+                all.query_map([], |row| (0..11).map(|i| row.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>>>());
+            all.unwrap().collect::<Result<Vec<_>>>().unwrap()
+        };
+        let reports = read();
+        let text = |text: &str| rusqlite::types::Value::from(text.to_owned());
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0][..2], [3.into(), text("a")]);
+        assert_eq!(reports[0][7..10], [text("[]"), text("p"), 1.into()]);
+        assert_ne!(reports[0][10], reports[1][10]);
+        assert_eq!(read(), reports, "only once");
+        let tables = |store: &Store| {
+            let mut all = store.db.prepare("select name, sql from sqlite_schema order by name").unwrap();
+            let all = all.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            all.collect::<Result<Vec<(String, Option<String>)>>>().unwrap()
+        };
+        assert_eq!(tables(&Store::open(&file).unwrap()), tables(&Store::in_memory()), "as in a new one");
+    }
 }
