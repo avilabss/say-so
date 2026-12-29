@@ -3,7 +3,7 @@
 # Backups made before still have it: those here for a week, those on another machine for as long as that one keeps them.
 set -eu
 cd "$(dirname "$0")"
-# Apple's alerts break the number over two lines with a hyphen, and people may copy that
+# Apple's systems and GTK may break the number over two lines with a hyphen, and people may copy that
 set -- "$(printf %s "${1:-}" | tr -d '[:space:]-')"
 # The whole of it, as it becomes part of a command for the database. grep would look at each line alone
 case $1 in *[!0123456789abcdef]*) set -- "" ;; esac

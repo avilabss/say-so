@@ -24,8 +24,10 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
 9. **Show the report's number with an address of yours,** such as "To have it deleted, write to privacy@example.org and name this number". Say So
    doesn't know who runs the server, so the address has to come from you. Reports say nothing about who sent them, so the number is the only way
    to find one, and it isn't shown again. What goes out by itself after "Always" shows none. If a button opens a mail, put the number into the
-   `mailto:` link itself: some mail apps on Android ignore an intent's extras. A button that copies the number helps too: Apple's alerts break
-   it over two lines with a hyphen that isn't part of it.
+   `mailto:` link itself: some mail apps on Android ignore an intent's extras. A button that copies the number helps too: Apple's systems
+   and GTK may break it, or the address, over two lines with a hyphen that isn't part of it. In SwiftUI's `Text`, an `AttributedString` with the
+   `languageIdentifier` "zxx" (no language, so no rules for hyphens) for that part prevents it; in an alert that wasn't tried. In GTK, Pango's
+   `insert_hyphens` set to false does.
    [Deleting it](../deploy/README.md#when-someone-wants-their-report-deleted) is one command.
 10. **Show how much room a note has:** `note_room`. What is over 4,000 bytes is cut off.
 
@@ -152,6 +154,8 @@ Run the server, announce `example` 1.4.0 with `scan` and `export`, and then eith
 In tests of an app of your own:
 
 - **Let the app run for 12 seconds** before a crash that isn't meant to be one at the start. Two in a row within 10 seconds bring `should_ask_first`.
+- **Crash it for real,** or with `kill -ABRT`. On Linux, with Rust's usual signal handlers, the first `kill -SEGV` or `kill -BUS` from outside can
+  leave the app running, also without Say So. Say So may have noted a crash by then, and notes only the first of each run.
 - **Test "Always" first.** What goes out by itself waits until an hour after the last try, also after a report that the person sent themselves.
   Those go out at once.
 - **Test "Never" last on Apple's systems.** While any of the last 32 starts had it, a crash that can't be told apart from others is dropped.
