@@ -80,6 +80,7 @@ services:
     <<: *common
     image: say-so-backup
     build: backup
+    # Enough for a backup of 1.5 GB: 1 GB of Say So's database, 500 MB of symbols and 600 MB in PostgreSQL
     mem_limit: 64m
     memswap_limit: 64m
     depends_on: { postgres: { condition: service_healthy } }
