@@ -22,5 +22,5 @@ tar -cz -C "$work" --exclude '.tmp*' . | age -r "$BACKUP_KEY" > "$file.part"
 mv "$file.part" "$file"
 echo "wrote $file, $(du -h "$file" | cut -f 1)"
 
-# A week, for a machine that fetches them and was off. Reports are promised to be gone after 90 days, so not longer
+# A week, for a machine that fetches them and was off. Not longer, as they still have reports that were deleted since
 find /backups -name '*.tar.age' -mtime +6 -delete

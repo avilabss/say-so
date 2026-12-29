@@ -53,6 +53,7 @@ services:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?a long random text}@postgres:5432/postgres
       SECRET_KEY: ${SECRET_KEY:?another long random text}
       GLITCHTIP_URL: http://${PRIVATE_ADDRESS}:8000
+      ALLOWED_HOSTS: glitchtip,${PRIVATE_ADDRESS},${GLITCHTIP_HOSTS:-} # The first is for Say So
       VALKEY_URL: "" # PostgreSQL does its work as well, at this size
       GLITCHTIP_RETENTION_DAYS: 90
       ENABLE_USER_REGISTRATION: "false"

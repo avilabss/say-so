@@ -1,6 +1,6 @@
 #!/bin/sh
 # Deletes one report, by the number that the app showed: ./forget.sh 5f0c...
-# Copies of it are left in the backups until those are a week old.
+# Backups made before still have it: those here for a week, those on another machine for as long as that one keeps them.
 set -eu
 cd "$(dirname "$0")"
 if ! echo "${1:-}" | grep -qxE '[0-9a-f]{32}'; then

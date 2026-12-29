@@ -396,8 +396,8 @@ fn draw_gone(repository: &str, number: i64) -> Html {
             main {
                 section.wide {
                     p {
-                        "Reports are deleted when someone asks for it, and after 90 days. After a restored backup, those that came later than the
-                        backup are missing too."
+                        "Reports are deleted when someone asks for it, and after 90 days. Backups made before still have them. After
+                        a restored backup, those that came later than the backup are missing too."
                     }
                     p {
                         "What a person wrote was never in the issue, so it can stay or be closed."

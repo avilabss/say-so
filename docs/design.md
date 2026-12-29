@@ -176,7 +176,8 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
 - **Known names only.** Each release is announced before it is out, with its version and features. What nobody announced is counted under
   "other", and its reports wait in the app.
 - **Backup.** Every night a copy of both databases and the symbols, encrypted for a key that isn't on the server, and fetched by a machine of yours
-  over the VPN. A restore into an empty setup brought back everything (**m**).
+  over the VPN. A restore into an empty setup brought back everything (**m**). A report that was deleted, by request or after 90 days, stays in
+  the copies made before: a week on the server, and on the other machine for as long as whoever runs it chooses.
 - **Deleting on request.** By the number that the app showed, here and in GlitchTip. GlitchTip only offers to delete a whole problem, so this
   goes through its database. A deleted number is remembered for 31 days, as an app that didn't hear from the server sends its report again,
   and each nightly backup deletes what reached GlitchTip late.
@@ -218,14 +219,16 @@ This is a reading of the sources, not legal advice.
   (paragraph 33). France [exempts some audience measurement](https://www.cnil.fr/fr/cookies-solutions-pour-les-outils-de-mesure-daudience),
   and the Council wants [an exemption for all](https://data.consilium.europa.eu/doc/document/ST-14756-2026-INIT/en/pdf), but that isn't
   law. Asking first is right everywhere: two equal answers, counting and reports asked separately, a no as easy to change as a yes.
-- **Privacy policy.** Needed by both stores. It names who is responsible, the hosting company, 90 days for reports, and that addresses
-  arrive with every connection but aren't stored. It also says that public issues tell that a problem was reported, with the version, the system
-  and the day, and that these stay. The host needs a data processing agreement.
+- **Privacy policy.** Needed by both stores. It names who is responsible, the hosting company, how long reports are kept, and that addresses
+  arrive with every connection but aren't stored. Reports are kept for 90 days and then in backups for as long as those are, such as "deleted
+  after 90 days, and from backups within two more weeks". It also says that public issues tell that a problem was reported, with the version, the
+  system and the day, and that these stay. The host needs a data processing agreement.
 - **Apple.** [Product improvement data with a clear opt-in](https://developer.apple.com/app-store/app-privacy-details/) may be left
   off the label. We suggest declaring it anyway: *Product Interaction*, *Crash Data* and *Customer Support* (the note), not linked to the user, not used for tracking.
 - **Google.** The [data safety form](https://support.google.com/googleplay/android-developer/answer/10787469) has no such exception: *App
   interactions*, *Crash logs* and *Other user-generated content*, collected, optional, encrypted in transit, not shared.
-  Deleting within 90 days counts as a way to have data deleted.
+  It asks whether people can have their data deleted: they can, by the report's number. Deleting everything within 90 days would count
+  too, but the backups keep reports for longer.
 
 ## The questions
 

@@ -29,6 +29,9 @@ so it listens only on the address you give as `PRIVATE_ADDRESS`. Nothing but por
 
 The dashboard is at `http://10.0.0.1:8081`, GlitchTip at `http://10.0.0.1:8000`. In red at the top, the dashboard says what doesn't work.
 
+GlitchTip answers only to that address. If you open it by a name, add the name to `.env`: `GLITCHTIP_HOSTS=glitchtip.example.org`, several
+with commas between them.
+
 `--build` compiles Say So, which takes a few minutes and more memory than running it. Images made elsewhere come with `docker load`, and then it is
 `docker compose up -d --no-build`:
 
@@ -37,6 +40,15 @@ docker buildx build --platform linux/arm64 -t say-so-server ../server
 docker buildx build --platform linux/arm64 -t say-so-backup backup
 docker save say-so-server say-so-backup | gzip > images.tar.gz
 ```
+
+## Updating
+
+```sh
+docker compose exec backup backup      # in place of today's backup
+git pull && docker compose up -d --build
+```
+
+Say So changes its database at the first start, if the new version needs that. The way back is the backup from before.
 
 ## With each release of an app
 
@@ -85,7 +97,11 @@ Each issue ends with a hidden line, `<!-- say-so ... -->`. Leave it as it is: af
 ## Backups
 
 Every night at 3:00 UTC both databases and the symbols go into `backups/`, encrypted, and stay for a week. Have another machine fetch them, as they
-don't help when this one is gone, and have it delete them after a while: reports are promised to be gone after 90 days.
+don't help when this one is gone.
+
+A report is deleted here after 90 days, but stays in the backups that were made before. So have that machine delete each copy too, at an age that
+you choose, and say both in your privacy policy. If it deletes them when they are 14 days old, that is: "deleted after 90 days, and from backups
+within two more weeks".
 
 ```sh
 rsync -t server:say-so/deploy/backups/*.tar.age .
@@ -110,13 +126,14 @@ Only then add the lines for GitHub and run `docker compose up -d` again. Before 
 public issue, which stays.
 
 The issues are read again, and those from after the backup are known by their hidden line. Where someone took it out, another issue is opened. Where
-someone copied it into a second issue, the dashboard finds the report by neither number, and if two were exchanged, it shows the wrong one. For a
-report that came after the backup, it has nothing to show.
+someone copied it into a second issue, the dashboard finds the report by neither number, and neither is updated any more. If two were exchanged,
+it shows the wrong one. For a report that came after the backup, it has nothing to show.
 
 ## When someone wants their report deleted
 
 `./forget.sh 5f0c...` with the number that the app showed. It deletes the report here and in GlitchTip, and one that only arrives
-later isn't kept. If GlitchTip was slow, the next nightly backup deletes its copy. The backups still have it until they are deleted.
+later isn't kept. If GlitchTip was slow, the next nightly backup deletes its copy. The backups made before still have it until
+they are deleted, so tell the person [how long that takes](#backups).
 
 It needs those 32 digits, which the app showed to the sender alone. An issue's number is there for everyone to read, so it proves
 nothing. An issue about a deleted report can stay, as it never had the text. The dashboard then says for its number that the report is gone.
