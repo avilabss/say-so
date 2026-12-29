@@ -329,7 +329,7 @@ fn note(body: &str) -> String {
 /// The files that a report names and that have no symbols here. Those of the system never will.
 fn missing(symbols: &Symbols, body: &str) -> String {
     let Ok(report) = serde_json::from_str::<Report>(body) else { return String::new() };
-    if matches!(report.source.as_str(), "kotlin") {
+    if report.system == "android" && report.modules.is_empty() {
         return format!("the mapping file of build {}", report.build);
     }
     let unknown = report.modules.iter().filter_map(|module| match &module.id {

@@ -89,10 +89,20 @@ pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
                 Spot { name: found.function, file, line: found.line, module: module.cloned(), origin }
             }));
         }
+        if report.source == "panic-hook" {
+            pass_over_hook(&mut stack);
+        }
         let kind = mapping.as_ref().and_then(|names| names.class(&error.kind)).unwrap_or_else(|| error.kind.clone());
         Named { kind, stack }
     });
     errors.collect()
+}
+
+/// Our hook that noted the panic comes first. Its functions can be merged into others and then lack the name of their crate.
+fn pass_over_hook(stack: &mut [Spot]) {
+    if let Some(panic) = stack.iter().position(|spot| spot.name.contains("panic_with_hook")) {
+        stack[..panic].iter_mut().for_each(|spot| spot.origin = Origin::Library);
+    }
 }
 
 /// Whether a place is the instruction after the one that was running: docs/messages.md, "What `at` counts from".
@@ -111,7 +121,7 @@ fn is_library(found: &Found) -> bool {
     // By where they lay when they were built: Rust's own, packages of Cargo, .NET's own, and what Swift's compiler wrote
     const FOLDERS: [&str; 6] =
         ["/rustc/", "/library/std/src/", "/registry/src/", "/git/checkouts/", "/_/src/", "<compiler-generated>"];
-    // Systems and tools whose names give them away, among them the part of Say So that is in the app
+    // Systems and tools whose names give them away, among them the parts of Say So in the app
     const NAMES: [&str; 13] = [
         "android.",
         "androidx.",
@@ -128,7 +138,8 @@ fn is_library(found: &Found) -> bool {
         "uniffi.",
     ];
     let name = found.function.trim_start_matches('<');
-    if NAMES.iter().any(|start| name.starts_with(start)) {
+    // R8 puts such classes between ours, with numbers that change
+    if NAMES.iter().any(|start| name.starts_with(start)) || name.contains("$$ExternalSynthetic") {
         return true;
     }
     match &found.file {
@@ -283,6 +294,14 @@ mod tests {
     }
 
     #[test]
+    fn the_hook_that_notes_a_panic_is_not_where_it_happened() {
+        let ours = |name: &str| Spot { name: name.into(), file: None, line: Some(1), module: None, origin: Origin::Ours };
+        let mut stack = ["note_it", "std::panicking::panic_with_hook", "example::crash"].map(ours);
+        pass_over_hook(&mut stack);
+        assert_eq!(stack.iter().position(|spot| spot.origin == Origin::Ours), Some(1));
+    }
+
+    #[test]
     fn libraries_are_known_by_where_they_lay() {
         for (function, file, library) in [
             ("core::panicking::panic_fmt", "/rustc/4a4ef493/library/core/src/panicking.rs", true),
@@ -290,6 +309,7 @@ mod tests {
             ("say_so::catch::note_it", "/src/say-so/app/src/catch/mod.rs", true),
             ("Example_SaySoWindows__Threw", "C:\\src\\SaySoWindows.cs", true),
             ("specialized Array.subscript.getter", "/<compiler-generated>", true),
+            ("EmptyList$$ExternalSyntheticBUOutline0.invoke", "EmptyList.java", true),
             ("example::main", "/home/me/example/src/main.rs", false),
         ] {
             assert_eq!(
