@@ -175,6 +175,21 @@ mod tests {
     }
 
     #[test]
+    fn a_report_after_a_deleted_one_is_new() {
+        let (_folder, receiver, mut work) = trial();
+        work.round(TODAY).unwrap();
+        let add = "insert into reports(id, day, app, version, kind, body)
+                   select ?, day, app, version, kind, body from reports limit 1";
+        receiver.store().db.execute(add, ["5"]).unwrap();
+        work.round(TODAY).unwrap();
+        let looked_at = work.looked_at.row;
+        assert!(receiver.forget("5").unwrap());
+        receiver.store().db.execute(add, ["6"]).unwrap();
+        work.round(TODAY).unwrap();
+        assert!(work.looked_at.row > looked_at);
+    }
+
+    #[test]
     fn names_wait_while_there_is_no_room_for_them() {
         let (_folder, receiver, mut work) = trial();
         let before = std::mem::replace(&mut receiver.store().report_bytes, MOST_REPORT_BYTES);

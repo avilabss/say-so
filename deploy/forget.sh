@@ -14,7 +14,8 @@ case $answer in
     404) echo "Say So: not there. If it arrives later, it won't be kept" ;;
     *) echo "Say So: failed ($answer)" >&2; exit 1 ;;
 esac
-# GlitchTip itself can only delete all reports of a problem at once. It takes a few seconds to write down what it just got
+# GlitchTip itself can only delete all reports of a problem at once. It takes a few seconds to write down what it just got. If it
+# takes longer, the nightly backup deletes it
 tries=8
 while [ $tries -gt 0 ]; do
     deleted=$(docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 -c \
@@ -23,4 +24,4 @@ while [ $tries -gt 0 ]; do
     sleep 2
     tries=$((tries - 1))
 done
-echo "GlitchTip: not there"
+echo "GlitchTip: not there. Each night for a month, it is looked for again"

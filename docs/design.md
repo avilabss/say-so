@@ -176,7 +176,8 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
 - **Backup.** Every night a copy of both databases and the symbols, encrypted for a key that isn't on the server, and fetched by a machine of yours
   over the VPN. A restore into an empty setup brought back everything (**m**).
 - **Deleting on request.** By the number that the app showed, here and in GlitchTip. GlitchTip only offers to delete a whole problem, so this
-  goes through its database. A deleted number is remembered for 31 days, as an app that didn't hear from the server sends its report again.
+  goes through its database. A deleted number is remembered for 31 days, as an app that didn't hear from the server sends its report again,
+  and each nightly backup deletes what reached GlitchTip late.
 - **When something is down.** Our server: apps keep reports, and that day's count is lost. GlitchTip: reports wait in our database.
   GitHub: the next round catches up.
 

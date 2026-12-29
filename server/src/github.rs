@@ -114,30 +114,48 @@ impl Bridge {
             self.settings.issues.iter().map(|(_, repository)| repository.clone()).chain(self.settings.written.clone()).collect();
         let mut troubles = vec![];
         let mut changes = MOST_CHANGES_A_ROUND;
-        for repository in repositories {
-            match self.keep_up(receiver, &repository, now, &mut changes) {
-                Ok(()) => {}
-                Err(Trouble::Limited(until)) => {
-                    self.not_before = until;
-                    troubles.push("GitHub asked for a pause".into());
-                    break;
+        // All are read before anything is written, as an app's ten new issues a day are for all its repositories together. One that
+        // can't be read may hold some of today, unless it isn't there or was read before
+        let (mut tokens, mut unread) = (vec![], BTreeSet::new());
+        for repository in &repositories {
+            match self.catch_up(receiver, repository, now) {
+                Ok(token) => tokens.push((repository, token)),
+                Err(trouble) => {
+                    if !matches!(trouble, Trouble::Gone) && !self.read.contains_key(repository) {
+                        unread.insert(repository.clone());
+                    }
+                    if self.note(trouble, repository, &mut troubles) {
+                        return Err(troubles.join("; "));
+                    }
                 }
-                Err(Trouble::Gone) => {
-                    troubles.push(format!("{repository} isn't there, was renamed, or the GitHub App isn't installed on it"))
-                }
-                Err(Trouble::Other(why)) => troubles.push(format!("{repository}: {why}")),
+            }
+        }
+        for (repository, token) in tokens {
+            if let Err(trouble) = self.tell(receiver, repository, token, now, &unread, &mut changes)
+                && self.note(trouble, repository, &mut troubles)
+            {
+                break;
             }
         }
         if troubles.is_empty() { Ok(()) } else { Err(troubles.join("; ")) }
     }
 
-    fn keep_up(
-        &mut self,
-        receiver: &Receiver,
-        repository: &str,
-        now: OffsetDateTime,
-        changes: &mut usize,
-    ) -> Result<(), Trouble> {
+    /// For the dashboard. True if this round has to end.
+    fn note(&mut self, trouble: Trouble, repository: &str, troubles: &mut Vec<String>) -> bool {
+        let (is_the_end, why) = match trouble {
+            Trouble::Limited(until) => {
+                self.not_before = until;
+                (true, "GitHub asked for a pause".into())
+            }
+            Trouble::Gone => (false, format!("{repository} isn't there, was renamed, or the GitHub App isn't installed on it")),
+            Trouble::Other(why) => (false, format!("{repository}: {why}")),
+        };
+        troubles.push(why);
+        is_the_end
+    }
+
+    /// Learns what happened in a repository since the last time. Gives the token to write there.
+    fn catch_up(&mut self, receiver: &Receiver, repository: &str, now: OffsetDateTime) -> Result<String, Trouble> {
         let us = self.sign(now)?;
         let author = match &self.author {
             Some(author) => author.clone(),
@@ -153,10 +171,24 @@ impl Bridge {
         let token: Token = self.post(&us, &format!("app/installations/{}/access_tokens", at.id), &limits)?;
 
         let since = self.read.get(repository).copied().unwrap_or(0);
+        self.read_issues(receiver, repository, &token.token, &author, since, now.unix_timestamp())?;
+        // A minute less, as their clock and ours can differ
+        self.read.insert(repository.into(), now.unix_timestamp() - 60);
+        Ok(token.token)
+    }
+
+    /// Brings the issues of a repository up to date.
+    fn tell(
+        &self,
+        receiver: &Receiver,
+        repository: &str,
+        token: String,
+        now: OffsetDateTime,
+        unread: &BTreeSet<String>,
+        changes: &mut usize,
+    ) -> Result<(), Trouble> {
         let today = now.date().format(DAY)?;
-        let mut visit =
-            Visit { bridge: self, receiver, repository, token: token.token, now: now.unix_timestamp(), today, changes };
-        visit.read_issues(&author, since)?;
+        let mut visit = Visit { bridge: self, receiver, repository, token, now: now.unix_timestamp(), today, unread, changes };
         for (app, _) in self.settings.issues.iter().filter(|(_, known)| known == repository) {
             visit.write_changes(app)?;
             visit.open_new(app)?;
@@ -164,8 +196,45 @@ impl Bridge {
         if self.settings.written.as_deref() == Some(repository) {
             visit.tell_of_written()?;
         }
-        // A minute less, as their clock and ours can differ
-        self.read.insert(repository.into(), now.unix_timestamp() - 60);
+        Ok(())
+    }
+
+    /// Learns which issues were closed or opened, and finds those that we opened but don't remember. So this also puts right what
+    /// a restored backup doesn't know: `since` is then the beginning.
+    fn read_issues(
+        &self,
+        receiver: &Receiver,
+        repository: &str,
+        token: &str,
+        author: &str,
+        since: i64,
+        now: i64,
+    ) -> Result<(), Trouble> {
+        let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
+        for page in 1.. {
+            let address = format!(
+                "repos/{repository}/issues?state=all&sort=updated&direction=asc&since={since}&per_page={PAGE}&page={page}"
+            );
+            let listed: Vec<Listed> = self.get(token, &address)?;
+            let store = receiver.store();
+            for issue in &listed {
+                // Anyone can write our mark into an issue of their own
+                if issue.user.as_ref().is_none_or(|user| user.login != author) {
+                    continue;
+                }
+                let body = issue.body.as_deref().unwrap_or_default();
+                if let Some((app, about)) = marked(body) {
+                    let day = OffsetDateTime::parse(&issue.created_at, &Rfc3339)?.date().format(DAY)?;
+                    store.issue_opened(repository, about, app, issue.number, body, &day, now)?;
+                }
+                let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
+                let settled = matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate"));
+                store.issue_is(repository, issue.number, closed.map(OffsetDateTime::unix_timestamp), settled)?;
+            }
+            if listed.len() < PAGE {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -210,43 +279,13 @@ struct Visit<'a> {
     token: String,
     now: i64,
     today: String,
+    /// Nobody knows how many issues were opened there today
+    unread: &'a BTreeSet<String>,
     /// So many are left in this round
     changes: &'a mut usize,
 }
 
 impl Visit<'_> {
-    /// Learns which issues were closed or opened, and finds those that we opened but don't remember. So this also puts right what
-    /// a restored backup doesn't know: `since` is then the beginning.
-    fn read_issues(&self, author: &str, since: i64) -> Result<(), Trouble> {
-        let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
-        for page in 1.. {
-            let address = format!(
-                "repos/{}/issues?state=all&sort=updated&direction=asc&since={since}&per_page={PAGE}&page={page}",
-                self.repository
-            );
-            let listed: Vec<Listed> = self.bridge.get(&self.token, &address)?;
-            let store = self.receiver.store();
-            for issue in &listed {
-                // Anyone can write our mark into an issue of their own
-                if issue.user.as_ref().is_none_or(|user| user.login != author) {
-                    continue;
-                }
-                let body = issue.body.as_deref().unwrap_or_default();
-                if let Some((app, about)) = marked(body) {
-                    let day = OffsetDateTime::parse(&issue.created_at, &Rfc3339)?.date().format(DAY)?;
-                    store.issue_opened(self.repository, about, app, issue.number, body, &day, self.now)?;
-                }
-                let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
-                let settled = matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate"));
-                store.issue_is(self.repository, issue.number, closed.map(OffsetDateTime::unix_timestamp), settled)?;
-            }
-            if listed.len() < PAGE {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     fn write_changes(&mut self, app: &str) -> Result<(), Trouble> {
         let issues = self.receiver.store().issues(app, self.repository)?;
         for issue in issues {
@@ -309,6 +348,12 @@ impl Visit<'_> {
 
     /// How many issues may still be opened
     fn left(&self, app: &str) -> Result<i64, Trouble> {
+        let settings = &self.bridge.settings;
+        let written = settings.written.iter();
+        let mut all = settings.issues.iter().filter(|(known, _)| known == app).map(|(_, repository)| repository).chain(written);
+        if all.any(|repository| self.unread.contains(repository)) {
+            return Ok(0);
+        }
         let opened = self.receiver.store().opened(app, &self.today)?;
         Ok((MOST_NEW_A_DAY - opened).clamp(0, *self.changes as i64))
     }
@@ -404,6 +449,8 @@ mod tests {
         issues: Vec<Value>,
         public_key: Vec<u8>,
         is_private: bool,
+        /// The repository with this name
+        is_broken: Option<&'static str>,
         writes: usize,
         /// Answers this once instead
         refuses: Option<(StatusCode, &'static str)>,
@@ -436,6 +483,7 @@ mod tests {
             }
             _ if token != "for-an-hour" => StatusCode::UNAUTHORIZED.into_response(),
             ("GET", ["repos", _, _]) => Json(json!({ "private": there.is_private })).into_response(),
+            ("GET", ["repos", _, name, "issues"]) if there.is_broken == Some(*name) => StatusCode::BAD_GATEWAY.into_response(),
             ("GET", ["repos", _, name, "issues"]) => {
                 let (page, size): (usize, usize) = (asked["page"].parse().unwrap(), asked["per_page"].parse().unwrap());
                 Json(
@@ -639,16 +687,46 @@ mod tests {
     }
 
     #[test]
+    fn all_repositories_are_read_before_an_issue_is_opened() {
+        let mut trial = Trial::new();
+        // This one comes later in the alphabet, and has ten from today that the restored backup doesn't know
+        let settings = |trial: &Trial| GitHub { written: Some("me/private".into()), ..(trial.settings)() };
+        trial.bridge = Trial::bridge(settings(&trial));
+        trial.there.lock().unwrap().is_private = true;
+        for i in 0..10 {
+            let sql = "insert into reports(id, day, app, version, kind, body)
+                       values(?, '2026-12-28', 'example', '1.4.0', 'problem', '{\"system\":\"ios\",\"note\":\"Hi\"}')";
+            trial.receiver.store().db.execute(sql, [format!("5f0{i}")]).unwrap();
+        }
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.writes(), 10);
+        trial.receiver.store().db.execute("delete from issues", []).unwrap();
+        trial.report("example::crash", "1.4.0");
+        trial.bridge = Trial::bridge(settings(&trial));
+        trial.there.lock().unwrap().is_broken = Some("private");
+        assert!(trial.round(NOW).unwrap_err().contains("me/private"));
+        assert_eq!(trial.writes(), 0, "there may be ten already");
+        trial.there.lock().unwrap().is_broken = None;
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.writes(), 0, "there are ten already");
+    }
+
+    #[test]
     fn a_release_that_was_lost_can_come_back_with_its_day() {
         let mut trial = Trial::new();
         trial.report("example::crash", "1.4.0");
         trial.round(NOW).unwrap();
         trial.close(1, "2026-12-29T11:00:00Z", "completed");
         // 1.4.1 was released before that, but the restored backup is older
-        trial.receiver.announce("example", "1.4.1", &[], Some(NOW.date())).unwrap();
+        trial.receiver.announce("example", "1.4.1", &[], Some(datetime!(2026-12-29 10:59 UTC))).unwrap();
         trial.report("example::crash", "1.4.1");
         trial.round(NOW + HOUR * 30).unwrap();
         assert_eq!(trial.issue(1)["state"], "closed");
+        // 1.4.2 after that, on the same day
+        trial.receiver.announce("example", "1.4.2", &[], Some(datetime!(2026-12-29 11:01 UTC))).unwrap();
+        trial.report("example::crash", "1.4.2");
+        trial.round(NOW + HOUR * 32).unwrap();
+        assert_eq!(trial.issue(1)["state"], "open");
     }
 
     #[test]

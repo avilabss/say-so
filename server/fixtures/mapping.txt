@@ -5,4 +5,5 @@ example.MainActivity -> a.b:
     1:20:void opens(java.lang.String):40:59 -> c
     21:21:void onCreate(android.os.Bundle):20:20 -> onCreate
     void plain() -> d
+    70:75:void same():70:75 -> e
 example.BrokenFile -> a.d:

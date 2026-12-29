@@ -7,6 +7,13 @@ file=/backups/$(date -u +%F).tar.age
 
 # Waits up to 30 seconds while Say So writes, which takes it milliseconds
 sqlite3 /data/say-so.db ".timeout 30000" ".backup $work/say-so.db"
+# What someone wanted deleted while it was still on its way to GlitchTip: forget.sh only waits for a moment. Failing at this is no
+# reason to have no backup
+deleted=$(sqlite3 /data/say-so.db ".timeout 30000" "select group_concat(quote(id)) from deleted where id not glob '*[^0-9a-f]*'")
+if [ -n "$deleted" ]; then
+    psql -v ON_ERROR_STOP=1 -c "delete from issue_events_issueevent where event_id in ($deleted)" \
+        || echo "GlitchTip may still have reports that were to be deleted" >&2
+fi
 pg_dump --format=custom postgres > "$work/glitchtip.dump"
 cp -rp /data/symbols "$work"
 tar -cz -C "$work" --exclude '.tmp*' . | age -r "$BACKUP_KEY" > "$file.part"

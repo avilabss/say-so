@@ -34,7 +34,8 @@ create table if not exists oddities(
 create table if not exists networks(
     day text, app text, largest integer not null, total integer not null, primary key(day, app)) without rowid;
 create table if not exists reports(
-    id text primary key, day text not null, app text not null, version text not null, kind text not null, body text not null,
+    row integer primary key autoincrement, -- never used twice, so that the work after it can tell what is new
+    id text not null unique, day text not null, app text not null, version text not null, kind text not null, body text not null,
     named text, -- its errors with names, null while it waits for symbols
     problem text,
     passed_on integer not null default 0 -- to GlitchTip

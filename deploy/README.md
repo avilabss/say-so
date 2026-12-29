@@ -98,14 +98,14 @@ age -d -i say-so.key 2026-12-29.tar.age | ssh server 'cd say-so/deploy && docker
 
 After that `docker compose up -d`. The users of GlitchTip are in the backup too. Two things from after it are not:
 
-- **Releases:** announce them again, each with the day it was announced first, such as `"announced":"2026-12-28"` next to the features. With
-  today instead, issues that were closed since then would open again for them.
+- **Releases:** announce them again, each with the time it was announced first, such as `"announced":"2026-12-28T10:30:00Z"` next to the
+  features. With the time of now, issues that were closed since then would open again for them.
 - **Deleted reports:** run `forget.sh` again for each.
 
 ## When someone wants their report deleted
 
 `./forget.sh 5f0c...` with the number that the app showed. It deletes the report here and in GlitchTip, and one that only arrives
-later isn't kept. The backups still have it until they are deleted.
+later isn't kept. If GlitchTip was slow, the next nightly backup deletes its copy. The backups still have it until they are deleted.
 
 ## Addresses of senders
 

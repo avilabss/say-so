@@ -41,10 +41,9 @@ impl Receiver {
             .with_state(self.clone())
     }
 
-    /// `day` is when it was announced first, if that isn't now.
-    pub fn announce(&self, app: &str, version: &str, features: &[String], day: Option<Date>) -> rusqlite::Result<()> {
-        let at = day.map_or_else(OffsetDateTime::now_utc, |day| day.midnight().assume_utc());
-        self.store().announce(app, version, features, at.unix_timestamp())
+    /// `at` is when it was announced first, if that isn't now.
+    pub fn announce(&self, app: &str, version: &str, features: &[String], at: Option<OffsetDateTime>) -> rusqlite::Result<()> {
+        self.store().announce(app, version, features, at.unwrap_or_else(OffsetDateTime::now_utc).unix_timestamp())
     }
 
     pub fn delivery(&self) -> MutexGuard<'_, ()> {

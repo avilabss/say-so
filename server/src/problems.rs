@@ -64,8 +64,8 @@ impl Store {
         self.db
             .prepare_cached(
                 // 50 at once are 3 MB at most
-                "select rowid, id, day, body from reports where named is null and kind <> 'problem' and rowid > ?
-                 order by rowid limit 50",
+                "select row, id, day, body from reports where named is null and kind <> 'problem' and row > ?
+                 order by row limit 50",
             )?
             .query_map([after], |row| Ok((row.get(0)?, Kept { id: row.get(1)?, day: row.get(2)?, body: row.get(3)? })))?
             .collect()

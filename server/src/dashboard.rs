@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeMap, collections::HashMap, io::Write, path::PathBuf, sync::Arc};
-use time::{Date, Duration, OffsetDateTime};
+use time::{Date, Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::Mutex;
 
 const PERIODS: [(i64, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "Year")];
@@ -57,10 +57,10 @@ async fn announce(
     if !is_name(&app) || !is_version(&version) || version == OTHER || !release.features.iter().all(|feature| is_name(feature)) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Ok(day) = release.announced.map(|day| Date::parse(&day, DAY)).transpose() else {
-        return (StatusCode::BAD_REQUEST, "announced is a day like 2026-12-28\n").into_response();
+    let Ok(at) = release.announced.map(|at| OffsetDateTime::parse(&at, &Rfc3339)).transpose() else {
+        return (StatusCode::BAD_REQUEST, "announced is a time like 2026-12-28T10:30:00Z\n").into_response();
     };
-    match private.receiver.announce(&app, &version, &release.features, day) {
+    match private.receiver.announce(&app, &version, &release.features, at) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => broken(error),
     }

@@ -15,8 +15,10 @@ use tempfile::NamedTempFile;
 /// from in half a year is hardly used any more
 const KEEP_UNUSED: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 
-/// No file of source code has as many lines.
-const NO_LINE: u32 = u32::MAX;
+/// No file of source code has as many lines
+const NO_LINE: usize = u32::MAX as usize;
+/// More functions at one place don't fit into what a report may hold, as each takes over 60 bytes
+const MOST_FOUND: usize = 1000;
 
 /// A place in our own code
 #[derive(Debug, Clone, PartialEq)]
@@ -152,7 +154,7 @@ impl Table {
     /// The function there, after those that the compiler merged into it. Empty if it isn't known.
     pub fn at(&self, position: u64) -> Vec<Found> {
         let Ok(table) = SymCache::parse(&self.0) else { return vec![] };
-        let places = table.lookup(position).map(|place| Found {
+        let places = table.lookup(position).take(MOST_FOUND).map(|place| Found {
             function: readable(place.function().name_for_demangling()),
             file: place.file().map(|file| file.full_path()),
             line: Some(place.line()).filter(|&line| line > 0),
@@ -164,21 +166,18 @@ impl Table {
     pub fn method(&self, name: &str, line: Option<u32>) -> Vec<Found> {
         let Ok(table) = ProguardCache::parse(&self.0) else { return vec![] };
         let Some((class, method)) = name.rsplit_once('.') else { return vec![] };
-        let at = |line: u32| {
-            let frame = StackFrame::new(class, method, line as usize);
-            let places = table.remap_frame(&frame).map(|place| Found {
-                function: place.full_method(),
-                file: place.file().map(Into::into),
-                line: place.line().and_then(|line| u32::try_from(line).ok()).filter(|&line| line > 0),
-            });
-            places.collect::<Vec<_>>()
-        };
-        let mut found = at(line.unwrap_or(0));
-        // A method without lines in the file keeps the one that was asked for. That is the sender's word, and mustn't become public
-        if at(NO_LINE).iter().any(|place| place.line == Some(NO_LINE)) {
-            found.iter_mut().filter(|place| place.line == line).for_each(|place| place.line = None);
-        }
-        found
+        let line = line.unwrap_or(0) as usize;
+        let at = |line| table.remap_frame(&StackFrame::new(class, method, line));
+        // Where the file has no lines for a method, or none like this, the line that was asked for comes back. That is the sender's
+        // word, and mustn't become public. If the file has one with lines and one without by the same name, only another line is
+        // certain
+        let is_known = at(line).had_mappings() && !at(NO_LINE).had_mappings();
+        let places = at(line).take(MOST_FOUND).map(|place| Found {
+            function: place.full_method(),
+            file: place.file().map(Into::into),
+            line: place.line().filter(|&found| found > 0 && (is_known || found != line)).and_then(|line| line.try_into().ok()),
+        });
+        places.collect()
     }
 
     /// The original name of a class

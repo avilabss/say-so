@@ -12,8 +12,8 @@ const TELLING: usize = 5;
 /// Enough to see how the program got there, in an issue
 const SHOWN: usize = 20;
 
-/// In bytes, for all errors of a report. As much as the report itself may have, as one place can stand for many functions that the
-/// compiler merged, and a mapping file can turn one letter into a long name
+/// In bytes of JSON, for all errors of a report. As much as the report itself may have, as one place can stand for many functions
+/// that the compiler merged, and a mapping file can turn one letter into a long name
 const MOST_NAMES: usize = 64 << 10;
 
 /// One error of a report, readable
@@ -34,14 +34,6 @@ pub struct Spot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
     pub origin: Origin,
-}
-
-impl Spot {
-    /// About what it takes as JSON
-    fn size(&self) -> usize {
-        let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
-        self.name.len() + text(&self.file) + text(&self.module) + 80
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,8 +64,13 @@ pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
     let mut programs: HashMap<usize, Option<Table>> = HashMap::new();
     let mut left = MOST_NAMES;
     let errors = report.errors.iter().flatten().map(|error| {
-        let mut stack: Vec<Spot> = vec![];
+        let kind = mapping.as_ref().and_then(|names| names.class(&error.kind)).unwrap_or_else(|| error.kind.clone());
+        let mut named = Named { kind, stack: vec![] };
+        left = left.saturating_sub(size(&named));
         for (i, place) in error.stack.iter().enumerate() {
+            if left == 0 {
+                break;
+            }
             let (found, module, unknown) = match (place.module, place.at, &place.name) {
                 (Some(module), Some(at), _) => {
                     let Some(known) = report.modules.get(module) else { continue };
@@ -100,18 +97,24 @@ pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
                 Spot { name: found.function, file, line: found.line, module: module.cloned(), origin }
             });
             for spot in unknown.into_iter().chain(found) {
-                let Some(rest) = left.checked_sub(spot.size()) else { break };
-                left = rest;
-                stack.push(spot);
+                left = left.saturating_sub(size(&spot) + 3); // `pass_over_hook` may make "library" of "ours"
+                if left == 0 {
+                    break;
+                }
+                named.stack.push(spot);
             }
         }
         if report.source == "panic-hook" {
-            pass_over_hook(&mut stack);
+            pass_over_hook(&mut named.stack);
         }
-        let kind = mapping.as_ref().and_then(|names| names.class(&error.kind)).unwrap_or_else(|| error.kind.clone());
-        Named { kind, stack }
+        named
     });
     errors.collect()
+}
+
+/// With the comma after it
+fn size(part: &impl Serialize) -> usize {
+    serde_json::to_string(part).map_or(0, |json| json.len() + 1)
 }
 
 /// Our hook that noted the panic comes first. Its functions can be merged into others and then lack the name of their crate.
@@ -343,9 +346,14 @@ mod tests {
     #[test]
     fn a_line_that_only_the_sender_knows_is_left_out() {
         let (_folder, symbols) = symbols();
-        let stack = json!([{ "name": "a.b.d", "line": 5551234 }, { "name": "a.b.c", "line": 2 }]);
-        let report = report("kotlin", "exception", stack);
-        assert_eq!(lines(&symbols, &report), ["example.MainActivity.plain", "example.MainActivity.opens (MainActivity.kt:41)"]);
+        let named = |name: &str, line| {
+            let stack = json!([{ "name": name, "line": line }]);
+            lines(&symbols, &report("kotlin", "exception", stack)).remove(0)
+        };
+        assert_eq!(named("a.b.d", 5551234), "example.MainActivity.plain", "no lines at all");
+        assert_eq!(named("a.b.c", 5551234), "example.MainActivity.c", "none like it");
+        assert_eq!(named("a.b.c", 2), "example.MainActivity.opens (MainActivity.kt:41)");
+        assert_eq!(named("a.b.e", 71), "example.MainActivity.same (MainActivity.kt:71)", "R8 kept the line as it was");
     }
 
     #[test]
@@ -365,8 +373,13 @@ mod tests {
         std::fs::write(&mapping, format!("example.Long -> a.b:\n{merged}")).unwrap();
         symbols.add(&mapping, "example", "1.4.0", "412").unwrap();
         let named = look_up(&symbols, &report("kotlin", "exception", json!(vec![json!({ "name": "a.b.c", "line": 1 }); 128])));
-        assert!(named[0].stack.len() > 300);
-        assert!(serde_json::to_string(&named).unwrap().len() <= MOST_NAMES);
+        let len = serde_json::to_string(&named).unwrap().len();
+        assert!((MOST_NAMES - 5000..=MOST_NAMES).contains(&len), "{len}");
+        // Each of these becomes six
+        let name = "\u{1}".repeat(200);
+        let named = look_up(&symbols, &report("kotlin", "exception", json!(vec![json!({ "name": name }); 128])));
+        let len = serde_json::to_string(&named).unwrap().len();
+        assert!((MOST_NAMES - 5000..=MOST_NAMES).contains(&len), "{len}");
     }
 
     #[test]

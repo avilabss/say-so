@@ -204,7 +204,7 @@ impl Asked<'_> {
         self.list(
             &format!(
                 "select id, day, app, version, kind, body from reports
-                 where {which} and day >= :from and (:app is null or app = :app) order by day desc, rowid desc limit {most} offset {after}"
+                 where {which} and day >= :from and (:app is null or app = :app) order by day desc, row desc limit {most} offset {after}"
             ),
             kept,
         )
