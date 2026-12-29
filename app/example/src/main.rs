@@ -8,7 +8,7 @@ const HELP: &str = "scan, export                      use a feature
 count yes|no, example             may it count you, and what would it send
 reports ask|always|never          what happens after a crash
 problem TEXT                      describe a problem and send it
-panic, fault, nowhere, overflow, abort: crash
+panic, fault, nowhere, overflow, abort: crash, with SAY_SO_CRASH set to one of them at every start
 quit";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -26,7 +26,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let platform = say_so::Linux::new();
     let say_so = SaySo::start(app, folder, Arc::new(platform));
 
-    if say_so.should_ask_first() {
+    let asks_first = say_so.should_ask_first();
+    if asks_first {
         println!("(asked before anything else, as the last starts failed)");
     }
     if let Some(report) = say_so.crash_to_ask_about() {
@@ -39,6 +40,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     say_so.clone().came_to_front();
+    // Here the rest of an app would load
+    if let Ok(how) = std::env::var("SAY_SO_CRASH")
+        && !asks_first
+    {
+        example_library::crash(&how);
+    }
 
     println!("{HELP}");
     loop {

@@ -127,7 +127,7 @@ impl Note {
     fn write(&mut self, ready: &Ready, source: &str, what: Arguments) {
         self.len = 0;
         self.modules = [0; _];
-        let _ = write!(self, "{}\n{}\n{source} {what}\n", ready.origin, crate::now());
+        let _ = write!(self, "{}\n{}\n{source} {what}\n", ready.origin, crate::now_exactly());
         find_modules(self, &ready.program);
         for i in 0..self.count {
             let (module, place) = (self.modules[i], self.places[i]);
@@ -137,7 +137,7 @@ impl Note {
     }
 }
 
-/// What earlier processes noted: which process, what was running, in which second, and the crash. Takes the files away.
+/// What earlier processes noted: which process, what was running, when in milliseconds since 1970, and the crash. Takes the files away.
 pub fn collect(folder: &Path) -> Vec<(String, Origin, i64, Crash)> {
     let mut found = vec![];
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {

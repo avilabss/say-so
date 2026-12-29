@@ -36,6 +36,7 @@ class ExampleApp : Application() {
 /** Shows when to ask what. The looks are Android's own from long ago, to need no library. */
 class MainActivity : Activity() {
     private val saySo get() = (application as ExampleApp).saySo
+    private val crashes get() = getSharedPreferences("crashes", MODE_PRIVATE)
     private lateinit var page: LinearLayout
     private lateinit var countQuestion: LinearLayout
 
@@ -68,11 +69,15 @@ class MainActivity : Activity() {
             for (how in listOf("panic", "fault", "nowhere", "abort", "overflow")) button(how) { crash(how) }
             button("exception") { opens("/a/private/name.pdf") }
             button("hang") { SystemClock.sleep(60_000) }
+            button("At every start") { crashes.edit().putBoolean("at every start", true).commit(); crash("panic") }
         }
         countQuestion.visibility = LinearLayout.GONE
         // Once there is nothing else to do, which is after the first picture
         Looper.myQueue().addIdleHandler {
             thread {
+                // Before anything else of the app loads, in case it is that which crashes
+                val asksFirst = saySo.shouldAskFirst()
+                if (!asksFirst && crashes.getBoolean("at every start", false)) crash("panic")
                 val report = saySo.crashToAskAbout()
                 runOnUiThread {
                     showCountQuestion()

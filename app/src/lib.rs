@@ -28,20 +28,21 @@ pub use windows::{ThrownAt, Windows};
 
 use counting::{About, Answer, Counting, day_from, day_of, text_of};
 use file::{Kept, lock};
-use messages::{Crash, Details, Message, Mistake, Place, json, pretty, version};
-use reports::Reports;
+use messages::{Crash, Details, MOST_NOTE, Message, Mistake, Place, json, pretty, version};
+use reports::{Reports, SHORT_START};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
-/// An app that ends sooner than that has probably crashed while it started
-const SHORT_START: Duration = Duration::from_secs(10);
+/// For a report to go out before the app may crash again. Android calls an app stuck after 5 seconds
+const LONGEST_WAIT: Duration = Duration::from_secs(3);
 
 /// Which app this is, and where its messages go
 #[derive(Debug, Clone)]
@@ -137,7 +138,7 @@ pub enum Submitted {
     Accepted,
     /// It couldn't be written down, such as on a full disk. Nothing is sent, and it can be tried again
     NotSaved,
-    /// Nothing waits for this answer any more, mostly because another window of the app got one
+    /// Nothing waits for this answer any more, as another window of the app got one, or the crash is 30 days ago by now
     Gone,
 }
 
@@ -181,6 +182,8 @@ fn read(_: bool, _: &[u8]) -> Option<Crash> {
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct SaySo {
+    /// For a thread that outlives a call
+    itself: Weak<SaySo>,
     server: String,
     about: About,
     origin: Origin,
@@ -193,8 +196,8 @@ pub struct SaySo {
     /// next start, would find them
     drafts: Mutex<Vec<Message>>,
     collected: Once,
-    /// Whether the last two starts ended within seconds
-    in_trouble: bool,
+    /// Whether the last two starts ended within seconds. Only then is it worth the time to find out why
+    may_keep_failing: bool,
     started_before: bool,
     task_finished: AtomicBool,
 }
@@ -216,6 +219,10 @@ impl SaySo {
         if !device.notes_native_crashes {
             catch::install(&folder, &origin);
         }
+        #[cfg(target_vendor = "apple")]
+        let crashed_at = apple::take_mark(&folder);
+        #[cfg(target_vendor = "apple")]
+        apple::mark_crashes(&folder);
 
         let (counting, reports) =
             (Kept::<Counting>::new(folder.join("counting.json")), Kept::<Reports>::new(folder.join("reports.json")));
@@ -224,11 +231,16 @@ impl SaySo {
             .change(|reports| {
                 #[cfg(windows)]
                 reports.started(catch::this_process(), origin.text());
-                reports.short_starts = reports.short_starts.saturating_add(1);
-                reports.short_starts - 1
+                if reports.seen == 0 {
+                    reports.seen = now_exactly();
+                }
+                #[cfg(target_vendor = "apple")]
+                crashed_at.into_iter().for_each(|at| reports.failed(at));
+                reports.begin(now_exactly())
             })
             .unwrap_or_default();
-        let say_so = Arc::new(SaySo {
+        let say_so = Arc::new_cyclic(|itself| SaySo {
+            itself: itself.clone(),
             server: app.server.trim_end_matches('/').to_owned(),
             about: About {
                 app: app.name,
@@ -247,13 +259,13 @@ impl SaySo {
             reports,
             drafts: Mutex::default(),
             collected: Once::new(),
-            in_trouble: short_starts >= 2,
+            may_keep_failing: short_starts >= 2,
             started_before,
             task_finished: AtomicBool::new(false),
         });
         let started = say_so.clone();
         aside(move || {
-            thread::sleep(SHORT_START);
+            thread::sleep(Duration::from_millis(SHORT_START as u64));
             let _ = started.reports.change(|reports| reports.short_starts = 0);
         });
         say_so
@@ -323,29 +335,48 @@ impl SaySo {
     /// False as with [`Self::set_counts`].
     pub fn set_reporting(&self, reporting: Reporting) -> bool {
         match reporting {
-            Reporting::Always => self.reports.change(|reports| reports.choose(reporting)),
-            Reporting::Ask | Reporting::Never => self.reports.withdraw(|reports| reports.choose(reporting)),
+            Reporting::Always => self.reports.change(|reports| reports.choose(reporting, now())),
+            Reporting::Ask | Reporting::Never => self.reports.withdraw(|reports| reports.choose(reporting, now())),
         }
         .is_ok()
     }
 
-    /// The newest crash that the person hasn't decided about. The first call reads the system's records, which takes some
-    /// milliseconds, so not on the thread for the screen.
+    /// The newest crash that the person hasn't decided about. After "Always" only one from before that choice. The first call reads
+    /// the system's records, which takes some milliseconds, so not on the thread for the screen.
     pub fn crash_to_ask_about(&self) -> Option<Report> {
         self.collect();
-        self.reports.read().undecided().map(shown)
+        let mut reports = self.reports.read();
+        reports.forget_old(now());
+        reports.undecided().map(shown)
     }
 
-    /// True after two starts in a row that failed. Then ask before anything else loads, or the person never gets to answer.
+    /// Call it before anything else loads. After two starts in a row that crashed within seconds, it is true if there is a crash to
+    /// ask about: then ask at once, or the person never gets to answer. And it sends what needs no answer any more, for which it
+    /// waits up to 3 seconds, as the app may be about to crash again.
     pub fn should_ask_first(&self) -> bool {
+        if !self.may_keep_failing {
+            return false;
+        }
+        self.collect();
+        if !self.reports.read().keeps_failing() {
+            return false;
+        }
         // MetricKit mostly tells of a crash within 0.1 s, but nothing says that there was none. After a second in all, a person
         // would take the app for stuck, and it asks a little later instead
         let tries = if cfg!(target_vendor = "apple") { 20 } else { 1 };
-        self.in_trouble
-            && (0..tries).any(|i| {
-                thread::sleep(Duration::from_millis(if i > 0 { 50 } else { 0 }));
-                self.crash_to_ask_about().is_some()
-            })
+        for i in 0..tries {
+            thread::sleep(Duration::from_millis(if i > 0 { 50 } else { 0 }));
+            if self.reports.read().has_news() {
+                break;
+            }
+        }
+        let sending = self.itself.upgrade().map(|itself| aside(move || itself.send_reports()));
+        let asks = self.crash_to_ask_about().is_some();
+        let until = Instant::now() + LONGEST_WAIT;
+        while !asks && sending.as_ref().is_some_and(|sending| !sending.is_finished()) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        asks
     }
 
     /// [`Self::submit_report`], for who doesn't tell the person what became of it.
@@ -355,14 +386,17 @@ impl SaySo {
 
     /// The person agreed to a report from [`Self::crash_to_ask_about`] or [`Self::describe_problem`].
     pub fn submit_report(self: Arc<Self>, id: &str, note: Option<String>) -> Submitted {
-        let draft = self.take_draft(id);
+        let (draft, now) = (self.take_draft(id), now());
         let result = self.reports.change(|reports| match draft.clone() {
             Some(mut draft) => {
                 draft.set_note(note.as_deref().unwrap_or_default());
-                reports.add_problem(draft);
+                reports.add_problem(draft, now);
                 true
             }
-            None => reports.approve(id, note.as_deref()),
+            None => {
+                reports.forget_old(now);
+                reports.approve(id, note.as_deref())
+            }
         });
         match result {
             Ok(true) => {
@@ -377,9 +411,11 @@ impl SaySo {
         }
     }
 
+    /// Holds as every no does: on a full disk, all that waits goes with it, and "Always" too.
     pub fn discard_report(&self, id: &str) {
-        self.take_draft(id);
-        let _ = self.reports.change(|reports| reports.discard(id));
+        if self.take_draft(id).is_none() {
+            let _ = self.reports.withdraw(|reports| reports.discard(id));
+        }
     }
 
     /// A report about a problem that the person describes, to be shown and then sent. None if the text is empty.
@@ -394,14 +430,24 @@ impl SaySo {
         Some(report)
     }
 
+    /// How many bytes are left for what the person writes. Below zero, the end of it is cut off and never sent, so say so while they
+    /// can still shorten it.
+    pub fn note_room(&self, note: &str) -> i64 {
+        MOST_NOTE as i64 - note.trim().len() as i64
+    }
+
     /// Notes an exception that nobody caught, for the next start. `source` is what noted it, such as `kotlin`.
     pub fn threw(&self, source: &str, errors: Vec<Thrown>) {
         let place = |function: Function| Place::named(&function.name, function.line);
         let errors =
             errors.into_iter().map(|error| Mistake { kind: error.name, stack: error.stack.into_iter().map(place).collect() });
         let crash = Crash { source: source.into(), kind: "exception", errors: errors.collect(), ..Default::default() };
-        let message = self.message(self.origin.clone(), now(), crash);
-        let _ = self.reports.change(|reports| reports.add(message));
+        let now = now();
+        let message = self.message(self.origin.clone(), now, crash);
+        let _ = self.reports.change(|reports| {
+            reports.failed(now_exactly());
+            reports.add(message, now);
+        });
     }
 
     /// For the system to keep with its own record of a crash, at most 128 bytes.
@@ -445,7 +491,7 @@ impl SaySo {
                     // The log has it too, and says less
                     #[cfg(windows)]
                     reports.crashed(&_process);
-                    found.push((at * 1000, origin, crash));
+                    found.push((at, origin, crash));
                 }
                 let seen = reports.seen;
                 for (at, origin, crash) in recorded {
@@ -463,7 +509,8 @@ impl SaySo {
                 // The oldest first. A sort would add 2 KB to an app's download, and Android keeps 16 per app
                 while let Some(oldest) = (0..found.len()).min_by_key(|i| found[*i].0) {
                     let (at, origin, crash) = found.swap_remove(oldest);
-                    reports.add(self.message(origin, at / 1000, crash));
+                    reports.failed(at);
+                    reports.add(self.message(origin, at / 1000, crash), at / 1000);
                 }
             });
         });
@@ -528,16 +575,21 @@ impl SaySo {
     fn send_reports(&self) {
         let Ok(_alone) = lock(self.folder.join("sending.lock")) else { return };
         let now = now();
-        for message in self.reports.change(|reports| reports.due(now)).unwrap_or_default() {
+        let due = self.reports.change(|reports| reports.due(now)).unwrap_or_default();
+        if due.is_empty() {
+            return;
+        }
+        for message in due {
             if !self.reports.read().may_send(&message.id) {
                 continue; // Taken back while the one before was on its way
             }
             let answer = self.post("report", message.text().into_bytes());
             let _ = self.reports.change(|reports| reports.answered(&message.id, now, &answer));
             if !matches!(answer, Answer::Done { .. } | Answer::Later) {
-                return;
+                break;
             }
         }
+        let _ = self.reports.change(Reports::tried);
     }
 
     fn post(&self, what: &str, body: Vec<u8>) -> Answer {
@@ -559,8 +611,8 @@ impl SaySo {
 }
 
 /// On a thread of its own
-fn aside(work: impl FnOnce() + Send + 'static) {
-    thread::spawn(Box::new(work) as Box<dyn FnOnce() + Send>);
+fn aside(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    thread::spawn(Box::new(work) as Box<dyn FnOnce() + Send>)
 }
 
 fn shown(message: &Message) -> Report {
@@ -571,8 +623,14 @@ fn is_name(text: &str) -> bool {
     (1..=40).contains(&text.len()) && text.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
+/// In seconds since 1970
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+    now_exactly() / 1000
+}
+
+/// In milliseconds since 1970
+fn now_exactly() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
 
 #[cfg(test)]
@@ -627,9 +685,10 @@ mod tests {
     #[test]
     fn a_no_stops_what_has_not_gone_out() {
         let file = folder("no").join("reports.json");
-        let meanwhile =
-            Box::new(move || Kept::<Reports>::new(file.clone()).change(|reports| reports.choose(Reporting::Never)).unwrap());
-        let now = now() * 1000;
+        let meanwhile = Box::new(move || {
+            Kept::<Reports>::new(file.clone()).change(|reports| reports.choose(Reporting::Never, now())).unwrap()
+        });
+        let now = now() * 1000 + 60_000; // Later than the first start
         let crashes = vec![hang(now, "a"), hang(now - 1000, "b")];
         let answer = Posted::Answered { status: 503, body: vec![] };
         let (say_so, fake) = start("no", Fake { meanwhile, answer, arrived: Default::default(), crashes });
@@ -652,7 +711,7 @@ mod tests {
 
     #[test]
     fn the_newest_crashes_stay_and_none_comes_twice() {
-        let now = now() * 1000;
+        let now = now() * 1000 + 60_000; // Later than the first start
         // Android 11 gives them in the wrong order if they are more than 24 days apart
         let mut crashes: Vec<_> =
             ["d", "a", "c", "b", "a"].iter().zip(0..).map(|(name, ago)| hang(now - ago * 1000, name)).collect();
@@ -682,6 +741,9 @@ mod tests {
         say_so.set_reporting(Reporting::Always);
         let [first, second, third] =
             ["It is stuck", "It is slow", "Never mind"].map(|text| say_so.describe_problem(text).unwrap());
+        let long = "é".repeat(2001);
+        assert_eq!((say_so.note_room(&long[2..]), say_so.note_room(&long)), (0, -2));
+        assert!(say_so.describe_problem(&long).unwrap().text.contains(&format!("\"{}\"", &long[2..])));
         let (other, _) = start("draft", fake());
         other.collect();
         say_so.discard_report(&third.id);
@@ -705,10 +767,93 @@ mod tests {
         fs::remove_dir_all(folder("draft")).unwrap();
     }
 
+    #[test]
+    fn a_no_to_a_report_holds_on_a_full_disk() {
+        let crashes = vec![hang(now() * 1000 + 60_000, "a")];
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
+        let (say_so, fake) = start("full", fake);
+        let report = say_so.crash_to_ask_about().unwrap();
+        // A folder in its place, so that it can't be written
+        let new = folder("full").join("reports.new");
+        fs::create_dir(&new).unwrap();
+        say_so.discard_report(&report.id);
+        fs::remove_dir(new).unwrap();
+        assert!(say_so.crash_to_ask_about().is_none());
+        assert!(say_so.set_reporting(Reporting::Always));
+        say_so.send_reports();
+        assert!(fake.arrived.lock().unwrap().is_empty());
+        fs::remove_dir_all(folder("full")).unwrap();
+    }
+
+    #[test]
+    fn nobody_is_asked_about_what_is_too_old_to_send() {
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes: vec![] };
+        let (say_so, _) = start("old", fake);
+        let crash = || Crash { source: "panic-hook".into(), kind: "panic", ..Default::default() };
+        let days_ago = |days: i64| now() - days * 24 * 60 * 60;
+        for (days, is_shown) in [(30, false), (29, true)] {
+            let message = say_so.message(say_so.origin.clone(), days_ago(days), crash());
+            let id = message.id.clone();
+            say_so.reports.change(|reports| reports.add(message, days_ago(days))).unwrap();
+            assert_eq!(say_so.crash_to_ask_about().is_some(), is_shown);
+            let submitted = say_so.clone().submit_report(&id, None);
+            assert_eq!(submitted, if is_shown { Submitted::Accepted } else { Submitted::Gone });
+        }
+        while Arc::strong_count(&say_so) > 2 {
+            thread::yield_now();
+        }
+        fs::remove_dir_all(folder("old")).unwrap();
+    }
+
+    #[test]
+    fn what_needs_no_answer_goes_before_the_next_crash() {
+        for (name, keeps_crashing) in [("loop", true), ("looks", false)] {
+            let earlier = now() - 100;
+            fs::create_dir_all(folder(name)).unwrap();
+            let before = Kept::<Reports>::new(folder(name).join("reports.json"));
+            before
+                .change(|reports| {
+                    reports.choose(Reporting::Always, earlier - 1);
+                    reports.seen = 1;
+                    reports.begin(earlier * 1000);
+                })
+                .unwrap();
+            let fake = || Fake {
+                meanwhile: Box::new(|| thread::sleep(Duration::from_millis(200))),
+                answer: Posted::Answered { status: 204, body: vec![] },
+                arrived: Default::default(),
+                crashes: vec![hang((earlier + 1) * 1000, "a")],
+            };
+            // The second start ends while it sends
+            let (second, _) = start(name, fake());
+            assert!(!second.should_ask_first());
+            second.collect();
+            assert_eq!(second.reports.change(|reports| reports.due(now())).unwrap().len(), 1);
+            if keeps_crashing {
+                second.reports.change(|reports| reports.failed(now_exactly())).unwrap();
+            }
+
+            let (third, server) = start(name, fake());
+            assert!(!third.should_ask_first());
+            assert_eq!(server.arrived.lock().unwrap().len(), usize::from(keeps_crashing));
+            assert_eq!(third.reports.read().waiting.is_empty(), keeps_crashing, "it waited for the answer");
+            fs::remove_dir_all(folder(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_the_system_knows_from_before_the_first_start_is_left_alone() {
+        let crashes = vec![hang(now() * 1000 - 1000, "a")];
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
+        let (say_so, _) = start("cleared", fake);
+        assert!(say_so.crash_to_ask_about().is_none());
+        fs::remove_dir_all(folder("cleared")).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_log_adds_what_nobody_noted() {
-        let now = now() * 1000;
+        let now = now() * 1000 + 60_000; // Later than the first start
         let logged = |at, function, process: &str| SystemCrash { origin: process.into(), ..hang(at, function) };
         // The first start's crash, that of the second, which has a note, and that of somebody else
         let crashes = vec![logged(now - 1000, "a", "1-a"), logged(now + 500, "b", "2-b"), logged(now + 600, "c", "3-c")];
@@ -717,7 +862,7 @@ mod tests {
         for process in ["1-a", "2-b"] {
             say_so.reports.change(|reports| reports.started(process.into(), "say-so 1.2.0 300 10".into())).unwrap();
         }
-        let note = format!("say-so 1.2.0 300 10\n{}\npanic-hook panic\n-\n", now / 1000);
+        let note = format!("say-so 1.2.0 300 10\n{now}\npanic-hook panic\n-\n");
         fs::write(folder("log").join("crash-2-b"), note).unwrap();
         say_so.collect();
         let waiting = say_so.reports.read().waiting;

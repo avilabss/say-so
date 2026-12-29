@@ -17,7 +17,11 @@ public partial class App : Application
 {
     private readonly Task<SaySo> starting = Task.Run(() => SaySoWindows.Start(
         Environment.GetCommandLineArgs().ElementAtOrDefault(1) ?? "http://127.0.0.1:8080", "example", "1.4.0", "1",
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "say-so-example")));
+        Folder));
+    private static readonly string Folder =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "say-so-example");
+    /// <summary>A file that is there if the app crashes at every start.</summary>
+    private static readonly string CrashesAtStart = Folder + "-crashes";
 
     private readonly StackPanel page = new() { Spacing = 8, Padding = new Thickness(24) };
     private readonly StackPanel countQuestion = new() { Spacing = 8, Visibility = Visibility.Collapsed };
@@ -50,6 +54,9 @@ public partial class App : Application
         // Once there is nothing else to do, which is after the first picture
         window.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, async () =>
         {
+            // Before anything else of the app loads, in case it is that which crashes
+            var asksFirst = await Task.Run(() => SaySo.ShouldAskFirst());
+            if (!asksFirst && File.Exists(CrashesAtStart)) ExampleLibraryMethods.Crash("panic");
             var report = await Task.Run(() => SaySo.CrashToAskAbout());
             ShowCountQuestion();
             if (report != null) await ShowReport("The app stopped unexpectedly last time", report, isCrash: true);
@@ -89,6 +96,7 @@ public partial class App : Application
         Button(page, "Report a problem", () => _ = AskForProblem());
 
         Text(page, "Crash");
+        Button(page, "At every start", () => { File.WriteAllText(CrashesAtStart, ""); ExampleLibraryMethods.Crash("panic"); });
         var elsewhere = new CheckBox { Content = "On a thread of its own" };
         page.Children.Add(elsewhere);
         foreach (var how in new[] { "panic", "fault", "nowhere", "abort", "overflow", "exception" })

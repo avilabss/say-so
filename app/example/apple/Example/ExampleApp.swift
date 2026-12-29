@@ -26,6 +26,7 @@ struct ContentView: View {
     /// To tell once the question is gone, as only one of the two can show
     @State private var tellNext: String?
     @State private var elsewhere = false
+    @AppStorage("crashes at every start") private var crashesAtStart = false
 
     var body: some View {
         Form {
@@ -35,7 +36,15 @@ struct ContentView: View {
             crashes
         }
         .formStyle(.grouped)
-        .task { saySo = await ExampleApp.starting.value; saySo?.cameToFront(); await look() }
+        .task {
+            let started = await ExampleApp.starting.value
+            // Before anything else of the app loads, in case it is that which crashes
+            let asksFirst = await Task.detached { started.shouldAskFirst() }.value
+            if !asksFirst && crashesAtStart { crash(how: "panic") }
+            saySo = started
+            started.cameToFront()
+            await look()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .saySoCrash)) { _ in Task { await look() } }
         .onChange(of: phase) { phase in if phase == .active { saySo?.cameToFront() } }
         .sheet(item: $question, onDismiss: { told = tellNext; tellNext = nil }) { question in
@@ -100,6 +109,7 @@ struct ContentView: View {
             }
             Button("trap") { stop { print(readsBehindTheEnd([])) } }
             Button("hang") { Thread.sleep(forTimeInterval: 20) }
+            Toggle("At every start", isOn: $crashesAtStart)
         }
     }
 

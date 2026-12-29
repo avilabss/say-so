@@ -267,11 +267,13 @@ impl SaySo {
             let stack = stack.into_iter().map(|at| place(at).unwrap_or(Place::named("", None))).collect();
             crash.errors.push(Mistake { kind: name, stack });
         }
-        let message = self.message(self.origin.clone(), crate::now(), crash);
+        let now = crate::now();
+        let message = self.message(self.origin.clone(), now, crash);
         let _ = self.reports.change(|reports| {
             // .NET ends the program now, which Windows' log tells as well
             reports.crashed(&catch::this_process());
-            reports.add(message);
+            reports.failed(crate::now_exactly());
+            reports.add(message, now);
         });
     }
 }

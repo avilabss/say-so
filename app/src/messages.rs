@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 /// Of all but the note. The server takes 64 KB, and a note can become 24, if each of its 4,000 bytes needs six in JSON
 const MOST_BYTES: usize = 39_000;
-const MOST_NOTE: usize = 4000;
+pub const MOST_NOTE: usize = 4000;
 const MOST_ERRORS: usize = 4;
 pub const MOST_PLACES: usize = 128;
 pub const MOST_MODULES: usize = 64;
