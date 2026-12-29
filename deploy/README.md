@@ -50,32 +50,43 @@ df -h
 ```
 
 A new version may have to change the database at its first start. That needs free space of six times its size for a moment, besides the room for two
-more backups. Then:
+more backups.
+
+If you use [GitHub](#github), take its lines out of `.env` now. The new version could otherwise open issues before there is a backup that knows
+them, and issues can't be taken back. Then:
 
 ```sh
 docker compose stop caddy &&
     docker compose run --rm --no-deps backup sh -c 'backup && cp "/backups/$(date -u +%F).tar.age" /backups/before-update.tar.age' &&
     docker compose up -d &&
-    curl -fs --retry 120 --retry-delay 5 --retry-all-errors -o /dev/null http://10.0.0.1:8081 &&
+    curl -fs --max-time 5 --retry 120 --retry-delay 5 --retry-all-errors -o /dev/null "http://$(docker compose port say-so 8081)" &&
     docker compose exec backup backup
 ```
 
 While Caddy is stopped nothing comes in, so the first backup has everything, and apps send their reports later. `curl` waits for the changed
-database, ten minutes at most. The second backup is for any later restore: the first may not know which report an [issue](#github) is about.
+database: 120 times 5 seconds, or up to 20 minutes if the server is there but doesn't answer. A database of 400 MB took a minute and a half. The
+second backup is for any later restore. Once it is there, read what [GitHub](#github) says about what becomes public, put the lines back and run
+`docker compose up -d`.
 
-It stops at the first step that fails:
+The steps stop at the first that fails:
 
 - **Before `up -d`** nothing has changed. `docker compose start caddy` goes on with the old version.
 - **From `up -d` on,** `docker compose ps -a` and `docker compose logs say-so` tell why. The database is changed as a whole or not at all, so
   remove the cause and run the steps from `up -d` again.
 
-**To go back,** `git checkout` the commit from before, which `git pull` named, and `docker compose build`. The database stays changed. So far
-there is one such change, to version 1 (`pragma user_version`), and a server from before it still works with that for a while: it takes, shows
-and deletes counts and reports, and a newer one then goes on with all of them. But it can't note which issues it opens, so take the lines for
-[GitHub](#github) out of `.env` first. And what it deletes can still be read in the file until the space is used again.
+**To go back,** `git checkout` the commit from before, which `git pull` named. Without the lines for GitHub in `.env`:
 
-To undo the change itself you need the first backup, and what came in since is lost: `docker compose down -v`, which deletes the databases, then
-[restore](#backups) `before-update.tar.age` with the old version. That backup is deleted after a week like the others.
+```sh
+docker compose up -d --build
+```
+
+The database stays changed. So far there is one such change, to version 1 (`pragma user_version`), and a server from before it still works with that
+for a while: it takes, shows and deletes counts and reports, and a newer one then goes on with all of them. But it can't note which issues it opens,
+and what it deletes can still be read in the file until the space is used again.
+
+**To undo the change itself** you need the first backup, and what came in since is lost. First see that the backup can be read, on the computer with
+the key: `age -d -i say-so.key before-update.tar.age | tar -tz`. Then `docker compose down -v` deletes the databases, the symbols and Caddy's
+certificate, which it gets again by itself, and [restore](#backups) brings the rest back. That backup is deleted after a week like the others.
 
 ## With each release of an app
 

@@ -860,6 +860,18 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_goes_with_its_last_report_also_if_another_apps_issue_names_it() {
+        let mut trial = Trial::new();
+        trial.report("other::crash", "1.4.0");
+        let store = trial.receiver.store();
+        store.db.execute("update problems set app = 'other'", []).unwrap();
+        store.issue_opened(1, 1, "example", "other::crash", "", "2026-12-28", 0).unwrap();
+        drop(store);
+        assert!(trial.receiver.forget("00000000000000000000000000000001").unwrap());
+        assert!(trial.receiver.store().without_issue("other", 1).unwrap().is_none());
+    }
+
+    #[test]
     fn a_copied_mark_leads_nowhere_rather_than_to_someone_elses_words() {
         let mut trial = Trial::new();
         let first = trial.write("2026-12-27", "one");

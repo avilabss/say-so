@@ -332,7 +332,7 @@ impl Store {
     fn forgotten(&mut self) -> Result<()> {
         self.db.execute_batch(
             "delete from problems where not exists(select 1 from reports where problem = problems.id)
-             and not exists(select 1 from issues where about = problems.id);
+             and not exists(select 1 from issues where about = problems.id and issues.app = problems.app);
              delete from reported where problem not in (select id from problems);",
         )?;
         self.report_bytes = report_bytes(&self.db)?;
