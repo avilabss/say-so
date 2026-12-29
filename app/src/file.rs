@@ -19,15 +19,25 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
         Kept { file, is_outdated: AtomicBool::new(false), what: PhantomData }
     }
 
-    /// As it is now. A file that is missing or broken is like a new installation: then the person is asked again.
+    /// As it is now. A file that is missing or broken is like a new installation: then the person is asked again. So is one
+    /// that can't be read right now.
     pub fn read(&self) -> T {
-        if self.is_outdated.load(Ordering::Relaxed) {
-            return T::default();
-        }
-        fs::read_to_string(&self.file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        self.try_read().unwrap_or_default()
     }
 
-    /// Fails if it can't be written, such as on a full disk.
+    /// Fails if there may be something that can't be read right now, such as while a virus scanner has the file on Windows.
+    fn try_read(&self) -> io::Result<T> {
+        if self.is_outdated.load(Ordering::Relaxed) {
+            return Ok(T::default());
+        }
+        match fs::read_to_string(&self.file) {
+            Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Ok(T::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fails if it can't be written, such as on a full disk, or if what is there can't be read and would be lost.
     pub fn change<R>(&self, change: impl FnOnce(&mut T) -> R) -> io::Result<R> {
         let (mut change, mut result) = (Some(change), None);
         let once = &mut |kept: &mut T| result = change.take().map(|change| change(kept));
@@ -35,7 +45,8 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
         Ok(result.expect("called once"))
     }
 
-    /// For a no. If it can't be written, the file goes, so that no old yes is left and the person is asked again.
+    /// For a no. It replaces what can't be read, which may have an old yes. If it can't be written, the file goes, so that no
+    /// old yes is left and the person is asked again.
     pub fn withdraw(&self, mut change: impl FnMut(&mut T)) -> io::Result<()> {
         self.change_any(&mut change, true)
     }
@@ -44,10 +55,12 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
     fn change_any(&self, change: &mut dyn FnMut(&mut T), or_remove: bool) -> io::Result<()> {
         let alone = lock(self.file.with_extension("lock"));
         let result = alone.as_ref().map_err(|error| error.kind().into()).and_then(|_| {
-            let before = self.read();
+            let read = self.try_read();
+            let is_unread = read.is_err();
+            let before = if or_remove { read.unwrap_or_default() } else { read? };
             let mut after = before.clone();
             change(&mut after);
-            if after != before || self.is_outdated.load(Ordering::Relaxed) {
+            if after != before || is_unread || self.is_outdated.load(Ordering::Relaxed) {
                 // Renamed into place, so that nobody ever finds half a file
                 let new = self.file.with_extension("new");
                 fs::write(&new, serde_json::to_string(&after)?)?;
@@ -98,6 +111,27 @@ mod tests {
         assert!(!Kept::<bool>::new(folder.join("kept.json")).read(), "the second try holds for the next start too");
         kept.change(|yes| *yes = true).unwrap();
         assert!(kept.read(), "a new yes counts");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A link to itself stands for a file that is there but can't be read, for root too.
+    #[cfg(unix)]
+    #[test]
+    fn what_cant_be_read_is_kept_unless_it_is_a_no() {
+        let folder = std::env::temp_dir().join(format!("say-so-test-{}-unread", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (file, aside) = (folder.join("kept.json"), folder.join("aside"));
+        let kept = Kept::<bool>::new(file.clone());
+        kept.change(|yes| *yes = true).unwrap();
+        fs::rename(&file, &aside).unwrap();
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+
+        assert!(!kept.read());
+        assert!(kept.change(|yes| *yes = true).is_err());
+        assert!(file.is_symlink(), "nothing replaced it");
+        // To the app, this no looks like what is already there
+        kept.withdraw(|yes| *yes = false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "false");
         fs::remove_dir_all(folder).unwrap();
     }
 }
