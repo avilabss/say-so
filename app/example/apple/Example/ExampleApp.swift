@@ -131,7 +131,7 @@ struct ContentView: View {
         let isKept = answer == .yes || saySo.setReporting(reporting: .always)
         tellNext = (submitted == .gone
             ? "Not sent, as this was already answered in another window."
-            : "Sent. To have it deleted, tell us its number:\n\(id)") + (isKept ? "" : "\n\(Self.lost)")
+            : "Thanks, it's on its way. To have it deleted, tell us its number:\n\(id)") + (isKept ? "" : "\n\(Self.lost)")
         return true
     }
 

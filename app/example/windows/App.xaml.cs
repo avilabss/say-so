@@ -162,7 +162,7 @@ public partial class App : Application
         }
         if (always.IsChecked == true && !SaySo.SetReporting(Reporting.Always)) await TellLost();
         if (submitted == Submitted.Gone) await Tell("Not sent", "This was already answered in another window.");
-        else await Tell("Sent", $"To have it deleted, tell us its number:\n{report.Id}");
+        else await Tell("Thanks", $"It's on its way. To have it deleted, tell us its number:\n{report.Id}");
     }
 
     private async Task AskForProblem()
