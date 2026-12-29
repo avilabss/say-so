@@ -6,14 +6,15 @@ extension Notification.Name {
     static let saySoCrash = Notification.Name("say-so-crash")
 }
 
-/// Call it first of all, and once. The version is the one in the app's Info.plist.
-func startSaySo(server: String, name: String) -> SaySo {
+/// Call it first of all, and once. The version is the one in the app's Info.plist. The folder is one of the app's own, for this
+/// alone. Give test builds another one if they have the same bundle ID, or a yes given in them counts for the real one too.
+func startSaySo(server: String, name: String, folder: URL? = nil) -> SaySo {
     let info = Bundle.main.infoDictionary ?? [:]
     let app = SaySoApp(
         server: server, name: name, version: info["CFBundleShortVersionString"] as? String ?? "",
         build: info["CFBundleVersion"] as? String ?? "")
     // On a Mac, all apps without a sandbox share the first folder
-    let folder = URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? name).appending(path: "say-so")
+    let folder = folder ?? URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? name).appending(path: "say-so")
     let saySo = SaySo.start(app: app, folder: folder.path(percentEncoded: false), platform: ApplePlatform())
     let records = Records(saySo: saySo)
     Records.kept = records
@@ -137,7 +138,9 @@ private final class Records: NSObject, MXMetricManagerSubscriber {
         var frame = (stacks.first { $0.threadAttributed == true } ?? stacks.first)?.callStackRootFrames?.first
         var stack: [Offset] = []
         while let here = frame {
-            stack.append(Offset(file: here.binaryUUID ?? "", at: here.offsetIntoBinaryTextSegment ?? 0))
+            // Functions that the compiler put into each other are one place, told once for each
+            let place = Offset(file: here.binaryUUID ?? "", at: here.offsetIntoBinaryTextSegment ?? 0)
+            if stack.last != place { stack.append(place) }
             // The one that was seen most often, where a hang was looked at more than once
             frame = here.subFrames?.max { ($0.sampleCount ?? 0) < ($1.sampleCount ?? 0) }
         }
