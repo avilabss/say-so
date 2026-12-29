@@ -5,6 +5,8 @@ use std::io;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Something kept in a file that every window and process of the app may read and change.
 pub struct Kept<T> {
@@ -34,6 +36,17 @@ impl<T: Default + PartialEq + Clone + Serialize + DeserializeOwned> Kept<T> {
             Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Ok(T::default()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Tries again for so long if it can't be read, such as while another program has the file to itself on Windows.
+    pub fn read_within(&self, longest: Duration) -> io::Result<T> {
+        let start = Instant::now();
+        loop {
+            match self.try_read() {
+                Err(_) if start.elapsed() < longest => thread::sleep(Duration::from_millis(2)),
+                result => return result,
+            }
         }
     }
 
@@ -129,9 +142,41 @@ mod tests {
         assert!(!kept.read());
         assert!(kept.change(|yes| *yes = true).is_err());
         assert!(file.is_symlink(), "nothing replaced it");
+        // What blocks it goes away after a moment
+        let back = thread::spawn({
+            let file = file.clone();
+            move || {
+                thread::sleep(Duration::from_millis(20));
+                fs::rename(aside, file).unwrap();
+            }
+        });
+        assert!(kept.read_within(Duration::from_secs(10)).unwrap());
+        back.join().unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&file, &file).unwrap();
         // To the app, this no looks like what is already there
         kept.withdraw(|yes| *yes = false).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "false");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Held without sharing it, as a backup or a virus scanner may do
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_has_is_read_a_moment_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = std::env::temp_dir().join(format!("say-so-test-{}-held", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let kept = Kept::<bool>::new(folder.join("kept.json"));
+        kept.change(|yes| *yes = true).unwrap();
+        let held = File::options().read(true).share_mode(0).open(folder.join("kept.json")).unwrap();
+        assert!(kept.try_read().is_err());
+        let let_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            drop(held);
+        });
+        assert!(kept.read_within(Duration::from_secs(10)).unwrap());
+        let_go.join().unwrap();
         fs::remove_dir_all(folder).unwrap();
     }
 }

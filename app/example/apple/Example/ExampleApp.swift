@@ -95,11 +95,8 @@ struct ContentView: View {
     private var settings: some View {
         Section("Settings") {
             Button("What is counted") { told = saySo?.exampleCount() }
-            Button("Counting on or off") {
-                let isKept = saySo?.setCounts(yes: saySo?.counts() != true)
-                told = "Counting: \(saySo?.counts() == true)"
-                tellIfLost(isKept)
-            }
+            Button("Counting: on") { tellIfLost(saySo?.setCounts(yes: true)) }
+            Button("Counting: off") { tellIfLost(saySo?.setCounts(yes: false)) }
             Button("Reports: ask") { tellIfLost(saySo?.setReporting(reporting: .ask)) }
             Button("Reports: always") { tellIfLost(saySo?.setReporting(reporting: .always)) }
             Button("Reports: never") { tellIfLost(saySo?.setReporting(reporting: .never)) }

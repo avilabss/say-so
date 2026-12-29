@@ -84,11 +84,8 @@ public partial class App : Application
 
         Text(page, "Settings");
         Button(page, "What is counted", () => _ = Tell("Sent once a day", SaySo.ExampleCount()));
-        Button(page, "Counting on or off", () =>
-        {
-            var isKept = SaySo.SetCounts(SaySo.Counts() != true);
-            _ = isKept ? Tell("Counting", $"{SaySo.Counts()}") : TellLost();
-        });
+        Button(page, "Counting: on", () => { if (!SaySo.SetCounts(true)) _ = TellLost(); });
+        Button(page, "Counting: off", () => { if (!SaySo.SetCounts(false)) _ = TellLost(); });
         foreach (var choice in Enum.GetValues<Reporting>())
         {
             Button(page, $"Reports: {choice}", () => { if (!SaySo.SetReporting(choice)) _ = TellLost(); });

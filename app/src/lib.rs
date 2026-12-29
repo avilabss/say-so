@@ -48,6 +48,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(3);
 const LONGEST_LOOK: Duration = Duration::from_millis(100);
 /// Between two looks whether something is done. Seldom enough to cost nothing, and nobody notices as little
 const A_MOMENT: Duration = Duration::from_millis(5);
+/// For another program to let go of a file that the screen is waiting for. Settings read two, and 0.1 seconds aren't noticed
+const LONGEST_BLINK: Duration = Duration::from_millis(50);
 /// MetricKit mostly tells of a crash within 0.1 s, but nothing says that there was none. After a second in all, a person would take
 /// the app for stuck, and it asks a little later instead
 #[cfg(target_vendor = "apple")]
@@ -310,9 +312,11 @@ impl SaySo {
         });
     }
 
-    /// Whether to show the question now: after the first finished task, at the latest at the second start.
+    /// Whether to show the question now: after the first finished task, at the latest at the second start. Not while the file with
+    /// the answer can't be read, as there may be one.
     pub fn should_ask_to_count(&self) -> bool {
-        (self.started_before || self.task_finished.load(Ordering::Relaxed)) && self.counts().is_none()
+        (self.started_before || self.task_finished.load(Ordering::Relaxed))
+            && self.counting.read_within(LONGEST_BLINK).is_ok_and(|counting| counting.allowed.is_none())
     }
 
     /// The person has done with the app what it is for.
@@ -320,9 +324,9 @@ impl SaySo {
         self.task_finished.store(true, Ordering::Relaxed);
     }
 
-    /// The person's answer, None before there is one.
+    /// The person's answer, None before there is one and while it can't be read.
     pub fn counts(&self) -> Option<bool> {
-        self.counting.read().allowed
+        self.counting.read_within(LONGEST_BLINK).unwrap_or_default().allowed
     }
 
     /// Closing the question is a no. Either answer can be changed at any time. False if it couldn't be written down, such as on
@@ -358,8 +362,9 @@ impl SaySo {
         pretty(&json(&message))
     }
 
+    /// The person's choice, `Ask` before there is one and while it can't be read.
     pub fn reporting(&self) -> Reporting {
-        self.reports.read().reporting
+        self.reports.read_within(LONGEST_BLINK).unwrap_or_default().reporting
     }
 
     /// False as with [`Self::set_counts`].
@@ -791,6 +796,22 @@ mod tests {
         for name in ["no", "no-count"] {
             fs::remove_dir_all(folder(name)).unwrap();
         }
+    }
+
+    /// A link to itself stands for a file that is there but can't be read, for root too.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_is_asked_to_count_while_the_answer_cant_be_read() {
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes: vec![] };
+        let (say_so, _) = start("unread-count", fake);
+        say_so.finished_a_task();
+        assert!(say_so.should_ask_to_count());
+
+        let file = folder("unread-count").join("counting.json");
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        assert!(!say_so.should_ask_to_count());
+        fs::remove_dir_all(folder("unread-count")).unwrap();
     }
 
     #[test]

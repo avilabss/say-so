@@ -61,7 +61,8 @@ class MainActivity : Activity() {
         }
         page.section("Settings") {
             button("What is counted") { tell("Sent once a day", saySo.exampleCount()) }
-            button("Counting on or off") { tellIfLost(saySo.setCounts(saySo.counts() != true)); tell("Counting", "${saySo.counts()}") }
+            button("Counting: on") { tellIfLost(saySo.setCounts(true)) }
+            button("Counting: off") { tellIfLost(saySo.setCounts(false)) }
             for (choice in Reporting.entries) button("Reports: $choice") { tellIfLost(saySo.setReporting(choice)) }
             button("Report a problem") { askForProblem() }
         }
