@@ -11,8 +11,16 @@ private=$(docker compose port say-so 8081)
 answer=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://$private/reports/$1")
 case $answer in
     204) echo "Say So: deleted" ;;
-    404) echo "Say So: not there" ;;
+    404) echo "Say So: not there. If it arrives later, it won't be kept" ;;
     *) echo "Say So: failed ($answer)" >&2; exit 1 ;;
 esac
-# GlitchTip itself can only delete all reports of a problem at once
-echo "GlitchTip: $(docker compose exec -T postgres psql -U postgres -c "delete from issue_events_issueevent where event_id = '$1'")"
+# GlitchTip itself can only delete all reports of a problem at once. It takes a few seconds to write down what it just got
+tries=8
+while [ $tries -gt 0 ]; do
+    deleted=$(docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 -c \
+        "delete from issue_events_issueevent where event_id = '$1'")
+    if [ "$deleted" != "DELETE 0" ]; then echo "GlitchTip: deleted"; exit; fi
+    sleep 2
+    tries=$((tries - 1))
+done
+echo "GlitchTip: not there"

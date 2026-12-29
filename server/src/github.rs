@@ -13,7 +13,7 @@ use std::{collections::BTreeSet, collections::HashMap, thread::sleep, time::Dura
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ureq::{Agent, Body, http::Response};
 
-/// For each app and day, since invented reports can point at real functions
+/// For each app and day, in all its repositories together, since invented reports can point at real functions
 const MOST_NEW_A_DAY: i64 = 10;
 /// Counts change all the time, and each change of an issue is one of the 500 changes an hour that GitHub allows
 const SECONDS_BETWEEN_CHANGES: i64 = 3600;
@@ -77,6 +77,7 @@ struct Listed {
     number: i64,
     user: Option<Author>,
     body: Option<String>,
+    created_at: String,
     closed_at: Option<String>,
     state_reason: Option<String>,
 }
@@ -172,7 +173,7 @@ impl Bridge {
     /// https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app
     fn sign(&self, now: OffsetDateTime) -> Result<String, Trouble> {
         let now = now.unix_timestamp();
-        // A minute back, as clocks differ. Ten minutes is the most it may last
+        // A minute back, as clocks differ. Ten minutes is the most it may last, and eight leave room for that minute at the end too
         let claims = json!({ "iat": now - 60, "exp": now + 8 * 60, "iss": self.settings.app });
         let part = |value: Value| BASE64_URL_SAFE_NO_PAD.encode(value.to_string());
         let text = format!("{}.{}", part(json!({ "alg": "RS256", "typ": "JWT" })), part(claims));
@@ -214,7 +215,8 @@ struct Visit<'a> {
 }
 
 impl Visit<'_> {
-    /// Learns which issues were closed or opened, and finds those that we opened but don't remember.
+    /// Learns which issues were closed or opened, and finds those that we opened but don't remember. So this also puts right what
+    /// a restored backup doesn't know: `since` is then the beginning.
     fn read_issues(&self, author: &str, since: i64) -> Result<(), Trouble> {
         let since = OffsetDateTime::from_unix_timestamp(since)?.format(&Rfc3339)?;
         for page in 1.. {
@@ -231,7 +233,8 @@ impl Visit<'_> {
                 }
                 let body = issue.body.as_deref().unwrap_or_default();
                 if let Some((app, about)) = marked(body) {
-                    store.issue_opened(self.repository, about, app, issue.number, body, &self.today, self.now)?;
+                    let day = OffsetDateTime::parse(&issue.created_at, &Rfc3339)?.date().format(DAY)?;
+                    store.issue_opened(self.repository, about, app, issue.number, body, &day, self.now)?;
                 }
                 let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
                 let settled = matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate"));
@@ -306,7 +309,7 @@ impl Visit<'_> {
 
     /// How many issues may still be opened
     fn left(&self, app: &str) -> Result<i64, Trouble> {
-        let opened = self.receiver.store().opened(app, self.repository, &self.today)?;
+        let opened = self.receiver.store().opened(app, &self.today)?;
         Ok((MOST_NEW_A_DAY - opened).clamp(0, *self.changes as i64))
     }
 
@@ -329,11 +332,13 @@ fn answered(mut answer: Response<Body>) -> Result<Response<Body>, Trouble> {
         301 | 404 | 410 => Err(Trouble::Gone),
         403 | 429 if number("retry-after").is_some() => Err(Trouble::Limited(now + number("retry-after").unwrap_or(60))),
         403 | 429 if number("x-ratelimit-remaining") == Some(0) => {
+            // The limits are counted by the hour
             Err(Trouble::Limited(number("x-ratelimit-reset").unwrap_or(now + 3600)))
         }
         // GitHub's advice for a limit that says nothing else
         429 => Err(Trouble::Limited(now + 60)),
         _ => {
+            // The start of its JSON, which has the reason, for one line on the dashboard
             let why: String = answer.body_mut().read_to_string().unwrap_or_default().chars().take(300).collect();
             Err(Trouble::Other(format!("GitHub answered {status} {why}")))
         }
@@ -349,7 +354,7 @@ fn marked(body: &str) -> Option<(&str, &str)> {
     body.rsplit_once("<!-- say-so ")?.1.split_once(" -->")?.0.split_once(' ')
 }
 
-/// GitHub takes 256 characters, and names of generic functions can be longer
+/// GitHub takes 256 characters, and names of generic functions can be longer. Lists show less than these 200
 fn title(text: &str) -> String {
     if text.chars().count() <= 200 { text.into() } else { text.chars().take(199).chain(['…']).collect() }
 }
@@ -431,15 +436,25 @@ mod tests {
             }
             _ if token != "for-an-hour" => StatusCode::UNAUTHORIZED.into_response(),
             ("GET", ["repos", _, _]) => Json(json!({ "private": there.is_private })).into_response(),
-            ("GET", ["repos", _, _, "issues"]) => {
+            ("GET", ["repos", _, name, "issues"]) => {
                 let (page, size): (usize, usize) = (asked["page"].parse().unwrap(), asked["per_page"].parse().unwrap());
-                Json(there.issues.iter().skip((page - 1) * size).take(size).cloned().collect::<Vec<_>>()).into_response()
+                Json(
+                    there
+                        .issues
+                        .iter()
+                        .filter(|issue| issue["in"] == *name)
+                        .skip((page - 1) * size)
+                        .take(size)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+                .into_response()
             }
-            ("POST", ["repos", _, _, "issues"]) => {
+            ("POST", ["repos", _, name, "issues"]) => {
                 there.writes += 1;
                 let number = there.issues.len() + 1;
-                let mut issue =
-                    json!({ "number": number, "user": { "login": "say-so[bot]" }, "state": "open", "closed_at": null });
+                let mut issue = json!({ "in": name, "number": number, "user": { "login": "say-so[bot]" }, "state": "open", "closed_at": null,
+                            "created_at": "2026-12-28T10:00:00Z" });
                 issue.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
                 there.issues.push(issue.clone());
                 (StatusCode::CREATED, Json(issue)).into_response()
@@ -603,10 +618,43 @@ mod tests {
     }
 
     #[test]
+    fn the_ten_are_for_an_app_and_not_for_each_repository() {
+        let mut trial = Trial::new();
+        trial.bridge = Trial::bridge(GitHub { written: Some("me/private".into()), ..(trial.settings)() });
+        trial.there.lock().unwrap().is_private = true;
+        for i in 0..10 {
+            trial.report(&format!("example::crash{i}"), "1.4.0");
+        }
+        let sql = "insert into reports(id, day, app, version, kind, body)
+                   values('5f0c', '2026-12-28', 'example', '1.4.0', 'problem', '{\"system\":\"ios\",\"note\":\"Hi\"}')";
+        trial.receiver.store().db.execute(sql, []).unwrap();
+        trial.round(NOW).unwrap();
+        assert_eq!(trial.writes(), 10);
+        // Without memory of them, on the next day: these were opened yesterday
+        trial.receiver.store().db.execute("delete from issues", []).unwrap();
+        trial.bridge = Trial::bridge(GitHub { written: Some("me/private".into()), ..(trial.settings)() });
+        trial.round(NOW + HOUR * 24).unwrap();
+        assert_eq!(trial.receiver.store().opened("example", "2026-12-28").unwrap(), 10);
+        assert_eq!(trial.writes(), 1, "the written one, for which there is room again");
+    }
+
+    #[test]
+    fn a_release_that_was_lost_can_come_back_with_its_day() {
+        let mut trial = Trial::new();
+        trial.report("example::crash", "1.4.0");
+        trial.round(NOW).unwrap();
+        trial.close(1, "2026-12-29T11:00:00Z", "completed");
+        // 1.4.1 was released before that, but the restored backup is older
+        trial.receiver.announce("example", "1.4.1", &[], Some(NOW.date())).unwrap();
+        trial.report("example::crash", "1.4.1");
+        trial.round(NOW + HOUR * 30).unwrap();
+        assert_eq!(trial.issue(1)["state"], "closed");
+    }
+
+    #[test]
     fn ours_are_known_again_and_a_strangers_copy_is_not() {
         let mut trial = Trial::new();
-        let copy =
-            json!({ "number": 1, "user": { "login": "stranger" }, "state": "open", "body": mark("example", "example::crash") });
+        let copy = json!({ "in": "example", "number": 1, "user": { "login": "stranger" }, "state": "open", "created_at": "2026-12-28T09:00:00Z", "body": mark("example", "example::crash") });
         trial.there.lock().unwrap().issues.push(copy);
         trial.report("example::crash", "1.4.0");
         trial.round(NOW).unwrap();

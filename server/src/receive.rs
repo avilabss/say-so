@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, body::Bytes, http::HeaderMap, http::StatusCode, routing::post};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use time::{Date, OffsetDateTime};
 
 pub struct Receiver {
@@ -18,6 +18,8 @@ pub struct Receiver {
     today: fn() -> Date,
     /// What doesn't work now, by whom it is about. For the dashboard, as nobody reads a log
     troubles: Mutex<BTreeMap<&'static str, String>>,
+    /// Held while a report is on its way to GlitchTip, so that nobody deletes it here just before it arrives there
+    delivery: Mutex<()>,
 }
 
 impl Receiver {
@@ -28,6 +30,7 @@ impl Receiver {
             shares: Default::default(),
             today,
             troubles: Default::default(),
+            delivery: Default::default(),
         })
     }
 
@@ -38,8 +41,20 @@ impl Receiver {
             .with_state(self.clone())
     }
 
-    pub fn announce(&self, app: &str, version: &str, features: &[String]) -> rusqlite::Result<()> {
-        self.store().announce(app, version, features, OffsetDateTime::now_utc().unix_timestamp())
+    /// `day` is when it was announced first, if that isn't now.
+    pub fn announce(&self, app: &str, version: &str, features: &[String], day: Option<Date>) -> rusqlite::Result<()> {
+        let at = day.map_or_else(OffsetDateTime::now_utc, |day| day.midnight().assume_utc());
+        self.store().announce(app, version, features, at.unix_timestamp())
+    }
+
+    pub fn delivery(&self) -> MutexGuard<'_, ()> {
+        self.delivery.lock().unwrap_or_else(PoisonError::into_inner) // It protects nothing that could be half done
+    }
+
+    /// Waits for a delivery, so up to half a minute.
+    pub fn forget(&self, id: &str) -> rusqlite::Result<bool> {
+        let _alone = self.delivery();
+        self.store().forget(id, &self.today())
     }
 
     /// Locked until what this returns is dropped. In the head of a `for`, or before an argument that needs it too, that is too late
@@ -192,7 +207,7 @@ mod tests {
     /// The day in all samples
     fn receiver() -> Arc<Receiver> {
         let receiver = Receiver::new(Store::in_memory(), || date!(2026 - 12 - 28));
-        receiver.announce("example", "1.4.0", &["scan".into(), "export".into()]).unwrap();
+        receiver.announce("example", "1.4.0", &["scan".into(), "export".into()], None).unwrap();
         receiver
     }
 
@@ -280,7 +295,7 @@ mod tests {
         let receiver = receiver();
         let body = sample("report/accepted/with-note.json").replace("1.4.0", "1.5.0");
         assert_eq!(send(&receiver, "/report", body.clone()).await.0, StatusCode::SERVICE_UNAVAILABLE);
-        receiver.announce("example", "1.5.0", &[]).unwrap();
+        receiver.announce("example", "1.5.0", &[], None).unwrap();
         for _ in 0..2 {
             assert_eq!(send(&receiver, "/report", body.clone()).await.0, StatusCode::NO_CONTENT);
         }

@@ -6,10 +6,12 @@ use std::path::Path;
 /// Google's data safety form counts deletion within 90 days as a way for people to have data deleted
 const KEEP_REPORTS_DAYS: i64 = 90;
 /// Keeps invented reports from filling the disk of a small server. At 6 KB each, 4 of them names, that is 350,000
-const MOST_REPORT_BYTES: i64 = 2 << 30;
+pub const MOST_REPORT_BYTES: i64 = 2 << 30;
 /// Invented system versions could make a new row each. Beyond this many a day they are left out. Eight apps with four versions on
 /// six systems of ten versions each make 1,920
 const MOST_ROWS_A_DAY: i64 = 50_000;
+/// An app sends a report again until it hears that it arrived, for 30 days after the crash. One more, as days begin elsewhere
+const REMEMBER_DELETED_DAYS: i64 = 31;
 
 /// `again` keeps messages that may be doubles apart, so that a sum can be shown with and without them.
 const TABLES: &str = "
@@ -41,6 +43,7 @@ create index if not exists reports_by_day on reports(day);
 create index if not exists reports_by_problem on reports(problem);
 create index if not exists reports_waiting on reports(day) where named is null;
 create index if not exists reports_to_pass_on on reports(day) where passed_on = 0;
+create table if not exists deleted(id text primary key, day text not null) without rowid; -- because someone asked for it
 create table if not exists problems(
     id text primary key, app text not null, kind text not null, title text not null,
     named integer not null, -- 0 if it has a sender's words in it, which must not become public
@@ -212,6 +215,9 @@ impl Store {
         if self.report_bytes > MOST_REPORT_BYTES {
             return Ok(Kept::Full);
         }
+        if self.db.prepare_cached("select 1 from deleted where id = ?")?.exists([id])? {
+            return Ok(Kept::Yes); // As far as the app is concerned
+        }
         let body = serde_json::to_string(report).expect("a report is plain data");
         let mut add = self
             .db
@@ -245,11 +251,14 @@ impl Store {
         if self.db.execute("delete from reports where day <= date(?, ?)", [today, &oldest])? > 0 {
             self.forgotten()?;
         }
+        let oldest = format!("-{REMEMBER_DELETED_DAYS} days");
+        self.db.execute("delete from deleted where day < date(?, ?)", [today, &oldest])?;
         Ok(())
     }
 
-    /// Someone asked for it, by the number that the app showed. False if it isn't here.
-    pub fn forget(&mut self, id: &str) -> Result<bool> {
+    /// Someone asked for it, by the number that the app showed. Also holds if it only arrives later. False if it isn't here.
+    pub fn forget(&mut self, id: &str, today: &str) -> Result<bool> {
+        self.db.execute("insert or replace into deleted values(?, ?)", [id, today])?;
         let was_here = self.db.execute("delete from reports where id = ?", [id])? > 0;
         if was_here {
             self.forgotten()?;

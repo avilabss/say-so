@@ -4,4 +4,5 @@ example.MainActivity -> a.b:
 # {"id":"sourceFile","fileName":"MainActivity.kt"}
     1:20:void opens(java.lang.String):40:59 -> c
     21:21:void onCreate(android.os.Bundle):20:20 -> onCreate
+    void plain() -> d
 example.BrokenFile -> a.d:

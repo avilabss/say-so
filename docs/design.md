@@ -161,7 +161,8 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
   from libraries is recognised by where it lay when it was built. GlitchTip gets finished events: it stores, shows and searches them with their
   notes, for 90 days. What people wrote by themselves stays on our dashboard.
 - **Only tables are kept of the symbols,** not the uploaded files: 7 MB for a Linux program of 12, 4 for a Windows one of 21 (**m**). They go
-  when no report has needed them for half a year.
+  when no report has needed them for half a year. Each app has its own: anyone can send a report that names a file of another app, whose
+  issues may not be public.
 - **Without symbols** a report waits for a week. Then it goes to GlitchTip as it is, grouped by the files it names, as a crash can be outside of our
   code. It never gets an issue, since its words are the sender's.
 - **Dashboard.** A page of this program: users per day, week and month by app, version and system, new and returning, features,
@@ -175,7 +176,7 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
 - **Backup.** Every night a copy of both databases and the symbols, encrypted for a key that isn't on the server, and fetched by a machine of yours
   over the VPN. A restore into an empty setup brought back everything (**m**).
 - **Deleting on request.** By the number that the app showed, here and in GlitchTip. GlitchTip only offers to delete a whole problem, so this
-  goes through its database.
+  goes through its database. A deleted number is remembered for 31 days, as an app that didn't hear from the server sends its report again.
 - **When something is down.** Our server: apps keep reports, and that day's count is lost. GlitchTip: reports wait in our database.
   GitHub: the next round catches up.
 
@@ -186,7 +187,7 @@ server compares its problems with the issues and corrects the difference, so a m
 
 - **An issue holds** the function names and lines, kind, app versions, systems, counts and "1 report has a note". Never the device
   model, a report's `id` or anything not found in our own symbol files. A sender can so choose among our words but not write any.
-- **At most 10 new issues a day per product,** since invented positions do point at real functions. The rest wait in the
+- **At most 10 new issues a day per product,** in all its repositories together, since invented positions do point at real functions. The rest wait in the
   dashboard. Counts are updated at most once an hour; GitHub allows
   [500 changes an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 - **Reopening.** Only a report from a version that was announced after the issue was closed reopens it. GlitchTip's own rule can't be used: it

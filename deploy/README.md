@@ -54,8 +54,9 @@ curl -X PUT http://10.0.0.1:8081/releases/example/1.4.0 -H 'Content-Type: applic
 | Windows | the `.pdb` of the program and of each library |
 | Linux | the program before it is stripped |
 
-The answer names what was found, or says why a file is of no use. Until its symbols are here, a report waits, for a week at most. Until its version
-is announced, counts are listed under "other" and reports wait in the app.
+Upload them for each app, also those of a library that two apps share: a report finds only the symbols of its own app. The answer names what
+was found, or says why a file is of no use. Until its symbols are here, a report waits, for a week at most. Until its version is announced,
+counts are listed under "other" and reports wait in the app.
 
 A file is read in memory: one of 20 MB took 40 MB, one of 120 MB with all debug information 205. For larger ones, raise the `mem_limit` of `say-so`.
 
@@ -95,11 +96,16 @@ rsync -t server:say-so/deploy/backups/*.tar.age .
 age -d -i say-so.key 2026-12-29.tar.age | ssh server 'cd say-so/deploy && docker compose run --rm -T backup restore'
 ```
 
-After that `docker compose up -d` is all: the users of GlitchTip are in the backup too.
+After that `docker compose up -d`. The users of GlitchTip are in the backup too. Two things from after it are not:
+
+- **Releases:** announce them again, each with the day it was announced first, such as `"announced":"2026-12-28"` next to the features. With
+  today instead, issues that were closed since then would open again for them.
+- **Deleted reports:** run `forget.sh` again for each.
 
 ## When someone wants their report deleted
 
-`./forget.sh 5f0c...` with the number that the app showed. It deletes the report here and in GlitchTip. The backups still have it until they are deleted.
+`./forget.sh 5f0c...` with the number that the app showed. It deletes the report here and in GlitchTip, and one that only arrives
+later isn't kept. The backups still have it until they are deleted.
 
 ## Addresses of senders
 

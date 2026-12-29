@@ -2,7 +2,7 @@
 //! from a network you trust.
 use crate::messages::{DAY, Report, Step, is_name, is_version};
 use crate::names::{Named, Origin, line};
-use crate::numbers::{Asked, Feature, Kept, Shown, Sum, Used, all_apps, newest_of, report};
+use crate::numbers::{Asked, Feature, Kept, NOTES_A_PAGE, Shown, Sum, Used, all_apps, newest_of, report};
 use crate::receive::Receiver;
 use crate::store::OTHER;
 use crate::symbols::{Symbols, Useless};
@@ -44,6 +44,8 @@ pub fn router(receiver: Arc<Receiver>, file: PathBuf, symbols: Arc<Symbols>, upl
 #[serde(deny_unknown_fields)]
 struct Release {
     features: Vec<String>,
+    /// For one that came out earlier, as after a restored backup that doesn't know it
+    announced: Option<String>,
 }
 
 /// JSON on purpose: a web page that someone on the trusted network opens can't send that to here.
@@ -55,7 +57,10 @@ async fn announce(
     if !is_name(&app) || !is_version(&version) || version == OTHER || !release.features.iter().all(|feature| is_name(feature)) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match private.receiver.announce(&app, &version, &release.features) {
+    let Ok(day) = release.announced.map(|day| Date::parse(&day, DAY)).transpose() else {
+        return (StatusCode::BAD_REQUEST, "announced is a day like 2026-12-28\n").into_response();
+    };
+    match private.receiver.announce(&app, &version, &release.features, day) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => broken(error),
     }
@@ -101,7 +106,8 @@ async fn add_symbols(
 
 /// For someone who tells us the number of their report. GlitchTip has its own copy: deploy/forget.sh does both.
 async fn forget(State(private): State<Private>, Path(id): Path<String>) -> Response {
-    match private.receiver.store().forget(&id) {
+    let forgotten = tokio::task::spawn_blocking(move || private.receiver.forget(&id));
+    match forgotten.await.expect("deleting doesn't panic") {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => broken(error),
@@ -112,6 +118,8 @@ async fn forget(State(private): State<Private>, Path(id): Path<String>) -> Respo
 struct Choice {
     app: Option<String>,
     days: Option<i64>,
+    /// So many of what people wrote are newer than this page
+    notes: Option<usize>,
 }
 
 async fn page(State(private): State<Private>, Query(choice): Query<Choice>) -> Response {
@@ -206,10 +214,11 @@ fn draw(
     let find = |list: &[Used], label: &str| list.iter().find(|used| used.label == label).cloned().unwrap_or_default();
     let yesterday = find(&days, &text(today - Duration::days(1)));
 
+    let newer = choice.notes.unwrap_or(0);
     let doubtful = asked.doubtful_days()?;
     let doubts = asked.doubts()?;
     let reports = asked.reports()?;
-    let (problems, notes, nameless) = (asked.problems()?, asked.notes()?, asked.without_names()?);
+    let (problems, notes, nameless) = (asked.problems()?, asked.notes(newer)?, asked.without_names()?);
     let link = |app: Option<&str>, days: i64| match app {
         Some(app) => format!("?app={app}&days={days}"),
         None => format!("?days={days}"),
@@ -281,9 +290,12 @@ fn draw(
                             }
                         }
                         @if !notes.is_empty() {
-                            section.wide {
+                            section.wide id="written" {
                                 h2 { "What people wrote" }
-                                @for report in &notes { (listed(report, html! { (note(&report.body)) })) }
+                                @for report in notes.iter().take(NOTES_A_PAGE) { (listed(report, html! { (note(&report.body)) })) }
+                                @if notes.len() > NOTES_A_PAGE {
+                                    p { a href=(format!("{}&notes={}#written", link(app.as_deref(), period), newer + NOTES_A_PAGE)) { "Older ones" } }
+                                }
                             }
                         }
                         section.wide {
@@ -333,7 +345,7 @@ fn missing(symbols: &Symbols, body: &str) -> String {
         return format!("the mapping file of build {}", report.build);
     }
     let unknown = report.modules.iter().filter_map(|module| match &module.id {
-        Some(id) => (!symbols.has(id)).then(|| format!("{} {id}", module.name)),
+        Some(id) => (!symbols.has(&report.app, id)).then(|| format!("{} {id}", module.name)),
         None => Some(module.name.clone()),
     });
     unknown.collect::<Vec<_>>().join(", ")
@@ -501,9 +513,30 @@ mod tests {
         assert_eq!((features[1].name.as_str(), features[1].share), ("never", 0.0));
         let folder = tempfile::tempdir().unwrap();
         let symbols = Symbols::open(folder.path().into()).unwrap();
-        let choice = Choice { app: None, days: None };
+        let choice = Choice { app: None, days: None, notes: None };
         let page = draw(&store.db, &symbols, &BTreeMap::new(), choice, date!(2027 - 01 - 04)).unwrap().into_string();
         assert!(page.contains("0–1"), "a month whose only message may be a double is a range");
+    }
+
+    #[test]
+    fn all_that_people_wrote_can_be_reached() {
+        let store = Store::in_memory();
+        for i in 0..45 {
+            let body = serde_json::json!({ "note": format!("note {i}.") }).to_string();
+            let sql =
+                "insert into reports(id, day, app, version, kind, body) values(?, '2026-12-28', 'example', '1', 'problem', ?)";
+            store.db.execute(sql, [&i.to_string(), &body]).unwrap();
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let symbols = Symbols::open(folder.path().into()).unwrap();
+        let mut seen = 0;
+        for (newer, has_more) in [(0, true), (20, true), (40, false)] {
+            let choice = Choice { app: None, days: None, notes: Some(newer) };
+            let page = draw(&store.db, &symbols, &BTreeMap::new(), choice, date!(2026 - 12 - 28)).unwrap().into_string();
+            seen += page.matches("/reports/").count();
+            assert_eq!(page.contains(&format!("?days=30&amp;notes={}#written", newer + 20)), has_more);
+        }
+        assert_eq!(seen, 45);
     }
 
     #[test]

@@ -166,7 +166,7 @@ impl Asked<'_> {
         )
     }
 
-    /// Those reported in this time, the most reported first
+    /// Those reported in this time, the most reported first. 30, as nobody works through more before the list has changed
     pub fn problems(&self) -> Result<Vec<Trouble>> {
         self.list(
             "select problems.id, problems.app, title, stack, stack_version, count(*) as now, max(reports.day),
@@ -190,20 +190,21 @@ impl Asked<'_> {
         )
     }
 
-    /// What people wrote, as a report of its own or with one
-    pub fn notes(&self) -> Result<Vec<Kept>> {
-        self.newest("body ->> 'note' is not null")
+    /// What people wrote, as a report of its own or with one. One more than fits on a page tells that there is another page.
+    pub fn notes(&self, after: usize) -> Result<Vec<Kept>> {
+        self.newest("body ->> 'note' is not null", after, NOTES_A_PAGE + 1)
     }
 
+    /// 20 are enough to see whose symbols are missing.
     pub fn without_names(&self) -> Result<Vec<Kept>> {
-        self.newest("named is null and kind <> 'problem'")
+        self.newest("named is null and kind <> 'problem'", 0, 20)
     }
 
-    fn newest(&self, which: &str) -> Result<Vec<Kept>> {
+    fn newest(&self, which: &str, after: usize, most: usize) -> Result<Vec<Kept>> {
         self.list(
             &format!(
                 "select id, day, app, version, kind, body from reports
-                 where {which} and day >= :from and (:app is null or app = :app) order by day desc, rowid desc limit 20"
+                 where {which} and day >= :from and (:app is null or app = :app) order by day desc, rowid desc limit {most} offset {after}"
             ),
             kept,
         )
@@ -214,12 +215,15 @@ fn kept(row: &Row) -> Result<Kept> {
     Ok(Kept { id: row.get(0)?, day: row.get(1)?, app: row.get(2)?, version: row.get(3)?, kind: row.get(4)?, body: row.get(5)? })
 }
 
+/// Each can have 4,000 bytes to read
+pub const NOTES_A_PAGE: usize = 20;
+
 /// One report as its own page shows it
 pub struct Shown {
     pub report: Kept,
     /// Its errors with names, once it has them
     pub named: Option<String>,
-    /// The newest others of the same problem
+    /// The newest others of the same problem, 20 at most
     pub same: Vec<String>,
 }
 

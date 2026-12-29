@@ -15,6 +15,9 @@ use tempfile::NamedTempFile;
 /// from in half a year is hardly used any more
 const KEEP_UNUSED: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 
+/// No file of source code has as many lines.
+const NO_LINE: u32 = u32::MAX;
+
 /// A place in our own code
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -63,7 +66,8 @@ impl Symbols {
         NamedTempFile::new_in(&self.folder)
     }
 
-    /// Makes tables from a file and says for what. An Apple file can hold several processors' programs.
+    /// Makes tables from a file and says for what. They are used for reports of this app only: anyone can send a report that names a
+    /// file of another one, whose issues may not be public. An Apple file can hold several processors' programs.
     pub fn add(&self, file: &Path, app: &str, version: &str, build: &str) -> Result<Vec<String>, Useless> {
         let bytes = ByteView::open(file)?;
         if Archive::peek(&bytes) != FileFormat::Unknown {
@@ -71,7 +75,7 @@ impl Symbols {
             for object in Archive::parse(&bytes).map_err(broken)?.objects() {
                 let object = object.map_err(broken)?;
                 let id = id(&object)?;
-                self.keep(&id, |to| {
+                self.keep(&program_name(app, &id), |to| {
                     let mut table = SymCacheConverter::new();
                     table.process_object(&object).map_err(broken)?;
                     Ok(table.serialize(to)?)
@@ -109,13 +113,13 @@ impl Symbols {
         Ok(())
     }
 
-    pub fn has(&self, id: &str) -> bool {
-        self.folder.join(id).exists()
+    pub fn has(&self, app: &str, id: &str) -> bool {
+        self.folder.join(program_name(app, id)).exists()
     }
 
-    /// The table of one program, by its ID. None if its symbols never came.
-    pub fn program(&self, id: &str) -> Option<Table> {
-        Some(Table(self.read(id)?))
+    /// The table of one of an app's programs, by its ID. None if its symbols never came.
+    pub fn program(&self, app: &str, id: &str) -> Option<Table> {
+        Some(Table(self.read(&program_name(app, id))?))
     }
 
     /// The names that R8 replaced in one build
@@ -160,13 +164,21 @@ impl Table {
     pub fn method(&self, name: &str, line: Option<u32>) -> Vec<Found> {
         let Ok(table) = ProguardCache::parse(&self.0) else { return vec![] };
         let Some((class, method)) = name.rsplit_once('.') else { return vec![] };
-        let frame = StackFrame::new(class, method, line.unwrap_or(0) as usize);
-        let places = table.remap_frame(&frame).map(|place| Found {
-            function: place.full_method(),
-            file: place.file().map(Into::into),
-            line: place.line().and_then(|line| u32::try_from(line).ok()).filter(|&line| line > 0),
-        });
-        places.collect()
+        let at = |line: u32| {
+            let frame = StackFrame::new(class, method, line as usize);
+            let places = table.remap_frame(&frame).map(|place| Found {
+                function: place.full_method(),
+                file: place.file().map(Into::into),
+                line: place.line().and_then(|line| u32::try_from(line).ok()).filter(|&line| line > 0),
+            });
+            places.collect::<Vec<_>>()
+        };
+        let mut found = at(line.unwrap_or(0));
+        // A method without lines in the file keeps the one that was asked for. That is the sender's word, and mustn't become public
+        if at(NO_LINE).iter().any(|place| place.line == Some(NO_LINE)) {
+            found.iter_mut().filter(|place| place.line == line).for_each(|place| place.line = None);
+        }
+        found
     }
 
     /// The original name of a class
@@ -181,7 +193,11 @@ fn readable(name: Name) -> String {
     name.strip_suffix("()").unwrap_or(&name).to_owned()
 }
 
-/// No part can hold a comma
+/// No part can hold a comma, here and in the next
+fn program_name(app: &str, id: &str) -> String {
+    format!("{app},{id}")
+}
+
 fn mapping_name(app: &str, version: &str, build: &str) -> String {
     format!("{app},{version},{build}")
 }

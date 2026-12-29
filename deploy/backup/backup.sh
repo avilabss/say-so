@@ -5,6 +5,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 file=/backups/$(date -u +%F).tar.age
 
+# Waits up to 30 seconds while Say So writes, which takes it milliseconds
 sqlite3 /data/say-so.db ".timeout 30000" ".backup $work/say-so.db"
 pg_dump --format=custom postgres > "$work/glitchtip.dump"
 cp -rp /data/symbols "$work"

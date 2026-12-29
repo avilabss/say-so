@@ -12,6 +12,10 @@ const TELLING: usize = 5;
 /// Enough to see how the program got there, in an issue
 const SHOWN: usize = 20;
 
+/// In bytes, for all errors of a report. As much as the report itself may have, as one place can stand for many functions that the
+/// compiler merged, and a mapping file can turn one letter into a long name
+const MOST_NAMES: usize = 64 << 10;
+
 /// One error of a report, readable
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Named {
@@ -30,6 +34,14 @@ pub struct Spot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
     pub origin: Origin,
+}
+
+impl Spot {
+    /// About what it takes as JSON
+    fn size(&self) -> usize {
+        let text = |text: &Option<String>| text.as_ref().map_or(0, String::len);
+        self.name.len() + text(&self.file) + text(&self.module) + 80
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,17 +66,18 @@ pub struct Problem {
     pub stack: String,
 }
 
-/// Names for all places that our symbols know
+/// Names for all places that our symbols know, until there are too many
 pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
     let mapping = symbols.mapping(&report.app, &report.version, &report.build);
     let mut programs: HashMap<usize, Option<Table>> = HashMap::new();
+    let mut left = MOST_NAMES;
     let errors = report.errors.iter().flatten().map(|error| {
-        let mut stack = vec![];
+        let mut stack: Vec<Spot> = vec![];
         for (i, place) in error.stack.iter().enumerate() {
             let (found, module, unknown) = match (place.module, place.at, &place.name) {
                 (Some(module), Some(at), _) => {
                     let Some(known) = report.modules.get(module) else { continue };
-                    let program = programs.entry(module).or_insert_with(|| symbols.program(known.id.as_deref()?));
+                    let program = programs.entry(module).or_insert_with(|| symbols.program(&report.app, known.id.as_deref()?));
                     let at = if is_return_address(report, &error.kind, i) { at.saturating_sub(1) } else { at };
                     (program.as_ref().map(|program| program.at(at)).unwrap_or_default(), Some(&known.name), format!("{at:#x}"))
                 }
@@ -73,21 +86,24 @@ pub fn look_up(symbols: &Symbols, report: &Report) -> Vec<Named> {
                 }
                 _ => continue,
             };
-            if found.is_empty() {
-                stack.push(Spot {
-                    name: unknown,
-                    file: None,
-                    line: place.line,
-                    module: module.cloned(),
-                    origin: Origin::Unknown,
-                });
-            }
-            stack.extend(found.into_iter().map(|found| {
+            let unknown = found.is_empty().then(|| Spot {
+                name: unknown,
+                file: None,
+                line: place.line,
+                module: module.cloned(),
+                origin: Origin::Unknown,
+            });
+            let found = found.into_iter().map(|found| {
                 let origin = if is_library(&found) { Origin::Library } else { Origin::Ours };
                 // Without its folders, which can name whoever built it
                 let file = found.file.map(|file| file.rsplit(['/', '\\']).next().unwrap_or_default().to_owned());
                 Spot { name: found.function, file, line: found.line, module: module.cloned(), origin }
-            }));
+            });
+            for spot in unknown.into_iter().chain(found) {
+                let Some(rest) = left.checked_sub(spot.size()) else { break };
+                left = rest;
+                stack.push(spot);
+            }
         }
         if report.source == "panic-hook" {
             pass_over_hook(&mut stack);
@@ -160,9 +176,9 @@ pub fn problem(report: &Report, errors: &[Named]) -> Option<Problem> {
     ours.dedup_by(|next, last| next.name == last.name);
     let first = ours.first()?;
     let telling: Vec<&str> = ours.iter().take(TELLING).map(|spot| spot.name.as_str()).collect();
-    let lines: Vec<String> = ours.iter().take(SHOWN).map(|spot| line(spot)).collect();
+    let lines: Vec<String> = ours.iter().take(SHOWN).map(|spot| public_line(spot)).collect();
     Some(Problem {
-        id: name_for(report, &telling),
+        id: name_for(report, true, &telling),
         title: format!("{} in {}", report.kind, first.name),
         named: true,
         stack: lines.join("\n"),
@@ -178,7 +194,7 @@ pub fn nameless_problem(report: &Report, errors: &[Named]) -> Problem {
     let mut telling = vec![kind.to_owned()];
     telling.extend(spots().take(TELLING).map(place));
     Problem {
-        id: name_for(report, &telling.iter().map(String::as_str).collect::<Vec<_>>()),
+        id: name_for(report, false, &telling.iter().map(String::as_str).collect::<Vec<_>>()),
         title: match spots().next() {
             Some(first) => format!("{} {kind} in {}", report.kind, place(first)),
             None => format!("{} {kind}", report.kind),
@@ -188,10 +204,22 @@ pub fn nameless_problem(report: &Report, errors: &[Named]) -> Problem {
     }
 }
 
-/// The same for the same problem after a restored backup too, so that the issues still fit
-fn name_for(report: &Report, telling: &[&str]) -> String {
-    let all = [&[report.app.as_str(), report.kind.as_str()], telling].concat().join("\n");
+/// The same for the same problem after a restored backup too, so that the issues still fit. One that a sender made up can't be the
+/// same as one of ours. 16 digits, as they are in addresses and issues: among a million problems, two alike have a chance of
+/// one in 37 million
+fn name_for(report: &Report, named: bool, telling: &[&str]) -> String {
+    let known = if named { "named" } else { "nameless" };
+    let all = [&[known, report.app.as_str(), report.kind.as_str()], telling].concat().join("\n");
     digest(&SHA256, all.as_bytes()).as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Only what our symbols say. The module's name is the sender's.
+fn public_line(spot: &Spot) -> String {
+    match (&spot.file, spot.line) {
+        (Some(file), Some(line)) => format!("{} ({file}:{line})", spot.name),
+        (Some(file), None) => format!("{} ({file})", spot.name),
+        _ => spot.name.clone(),
+    }
 }
 
 pub fn line(spot: &Spot) -> String {
@@ -291,6 +319,54 @@ mod tests {
         let named = look_up(&symbols, &report);
         assert_eq!(problem(&report, &named), None);
         assert!(!nameless_problem(&report, &named).named);
+    }
+
+    #[test]
+    fn what_becomes_public_has_no_word_of_the_sender() {
+        // The module's name is the sender's, also where the compiler kept no line or no file
+        let ours = |name: &str, file: Option<&str>, line| Spot {
+            name: name.into(),
+            file: file.map(Into::into),
+            line,
+            module: Some("buy-pills".into()),
+            origin: Origin::Ours,
+        };
+        let stack = vec![ours("stops", Some("example.c"), None), ours("calls", None, Some(3))];
+        let report = report("signal", "fault", json!([]));
+        let named = problem(&report, &[Named { kind: "SIGSEGV".into(), stack }]).unwrap();
+        assert_eq!(named.stack, "stops (example.c)\ncalls");
+        // Nor can a sender make a problem without symbols pass for one of ours
+        let ours = problem(&report, &[Named { kind: String::new(), stack: vec![ours("stops", None, None)] }]).unwrap();
+        assert_ne!(nameless_problem(&report, &[Named { kind: "stops".into(), stack: vec![] }]).id, ours.id);
+    }
+
+    #[test]
+    fn a_line_that_only_the_sender_knows_is_left_out() {
+        let (_folder, symbols) = symbols();
+        let stack = json!([{ "name": "a.b.d", "line": 5551234 }, { "name": "a.b.c", "line": 2 }]);
+        let report = report("kotlin", "exception", stack);
+        assert_eq!(lines(&symbols, &report), ["example.MainActivity.plain", "example.MainActivity.opens (MainActivity.kt:41)"]);
+    }
+
+    #[test]
+    fn symbols_are_only_for_the_app_that_they_were_uploaded_for() {
+        let (_folder, symbols) = symbols();
+        let mut report = report("signal", "fault", json!([at(STOPS)]));
+        report.app = "other".into();
+        assert_eq!(lines(&symbols, &report), ["0x320 (example.so)"]);
+    }
+
+    #[test]
+    fn names_have_an_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let symbols = Symbols::open(folder.path().into()).unwrap();
+        let merged: String = (1..300).map(|i| format!("    1:1:void example.Long.name{i}():{i}:{i} -> c\n")).collect();
+        let mapping = folder.path().join("mapping.txt");
+        std::fs::write(&mapping, format!("example.Long -> a.b:\n{merged}")).unwrap();
+        symbols.add(&mapping, "example", "1.4.0", "412").unwrap();
+        let named = look_up(&symbols, &report("kotlin", "exception", json!(vec![json!({ "name": "a.b.c", "line": 1 }); 128])));
+        assert!(named[0].stack.len() > 300);
+        assert!(serde_json::to_string(&named).unwrap().len() <= MOST_NAMES);
     }
 
     #[test]

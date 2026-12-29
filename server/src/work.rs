@@ -39,6 +39,7 @@ impl Work {
         self.pass_on()
     }
 
+    /// Looks again at all that wait once a day, as their week may be over, and after each upload. Otherwise only at new ones.
     fn name(&mut self, today: Date) -> Result<(), Box<dyn Error>> {
         let uploads = self.uploads.load(Ordering::Acquire);
         if today != self.looked_at.day {
@@ -68,26 +69,22 @@ impl Work {
     fn pass_on(&self) -> Result<(), Box<dyn Error>> {
         let Some(glitchtip) = &self.glitchtip else { return Ok(()) };
         loop {
-            let ready = self.receiver.store().to_pass_on()?;
-            if ready.is_empty() {
-                return Ok(());
+            let _alone = self.receiver.delivery();
+            let Some(ready) = self.receiver.store().to_pass_on()? else { return Ok(()) };
+            let title = self.receiver.store().problem(&ready.problem)?.map_or(String::new(), |problem| problem.title);
+            let event = event(
+                &serde_json::from_str(&ready.body)?,
+                &serde_json::from_str::<Vec<_>>(&ready.named)?,
+                &ready.problem,
+                &title,
+            );
+            match glitchtip.send(&event) {
+                Ok(()) => {}
+                Err(Trouble::Down(why)) => return Err(format!("GlitchTip: {why}").into()),
+                // It stays on the dashboard, and must not hold up the others
+                Err(Trouble::Refused(why)) => eprintln!("GlitchTip refused report {}: {why}", ready.id),
             }
-            for ready in ready {
-                let Some(problem) = self.receiver.store().problem(&ready.problem)? else { continue };
-                let event = event(
-                    &serde_json::from_str(&ready.body)?,
-                    &serde_json::from_str::<Vec<_>>(&ready.named)?,
-                    &problem.id,
-                    &problem.title,
-                );
-                match glitchtip.send(&event) {
-                    Ok(()) => {}
-                    Err(Trouble::Down(why)) => return Err(format!("GlitchTip: {why}").into()),
-                    // It stays on the dashboard, and must not hold up the others
-                    Err(Trouble::Refused(why)) => eprintln!("GlitchTip refused report {}: {why}", ready.id),
-                }
-                self.receiver.store().passed_on(&ready.id)?;
-            }
+            self.receiver.store().passed_on(&ready.id)?;
         }
     }
 }
@@ -95,11 +92,14 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Store;
-    use std::path::Path;
+    use crate::store::{Kept, MOST_REPORT_BYTES, Store};
+    use std::io::{Read, Write};
+    use std::{net::TcpListener, path::Path, thread};
     use time::macros::date;
 
     const TODAY: Date = date!(2026 - 12 - 28);
+    /// Of the sample
+    const ID: &str = "030c1e3a9b7d4c2f8a6e0d1b3c5f7a9e";
 
     fn number(receiver: &Receiver, sql: &str) -> i64 {
         receiver.store().db.query_row(sql, [], |row| row.get(0)).unwrap()
@@ -109,7 +109,7 @@ mod tests {
     fn trial() -> (tempfile::TempDir, Arc<Receiver>, Work) {
         let folder = tempfile::tempdir().unwrap();
         let receiver = Receiver::new(Store::in_memory(), || TODAY);
-        receiver.announce("example", "1.4.0", &[]).unwrap();
+        receiver.announce("example", "1.4.0", &[], None).unwrap();
         let body = include_bytes!("../../messages/v1/report/accepted/kotlin-exception.json");
         receiver.store().report(&Report::read(body).ok().unwrap().message, "2026-12-28").unwrap();
         let symbols = Arc::new(Symbols::open(folder.path().into()).unwrap());
@@ -143,6 +143,49 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_report_reaches_nobody_afterwards_and_doesnt_come_back() {
+        let (_folder, receiver, mut work) = trial();
+        // While it is on its way to a slow GlitchTip, someone wants it deleted
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://key@{}/1", listener.local_addr().unwrap());
+        work.glitchtip = Some(GlitchTip::new(ureq::agent(), &address).ok().unwrap());
+        let has_arrived = Arc::new(AtomicU64::new(0));
+        let (theirs, arrived) = (receiver.clone(), has_arrived.clone());
+        let glitchtip = thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            let deleting = thread::spawn({
+                let arrived = arrived.clone();
+                move || (theirs.forget(ID).unwrap(), arrived.load(Ordering::SeqCst))
+            });
+            stream.set_read_timeout(Some(std::time::Duration::from_millis(200))).unwrap();
+            while stream.read(&mut [0; 4096]).is_ok_and(|len| len > 0) {}
+            arrived.store(1, Ordering::SeqCst);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            deleting.join().unwrap()
+        });
+        work.round(TODAY + Duration::days(8)).unwrap();
+        // Deleting waited for it, so that whoever does it finds it in GlitchTip too
+        assert_eq!(glitchtip.join().unwrap(), (true, 1));
+
+        // The app didn't hear that it had arrived, and sends it again
+        let body = include_bytes!("../../messages/v1/report/accepted/kotlin-exception.json");
+        let again = Report::read(body).ok().unwrap().message;
+        assert_eq!(receiver.store().report(&again, "2026-12-29").unwrap(), Kept::Yes);
+        assert_eq!(number(&receiver, "select count(*) from reports"), 0);
+    }
+
+    #[test]
+    fn names_wait_while_there_is_no_room_for_them() {
+        let (_folder, receiver, mut work) = trial();
+        let before = std::mem::replace(&mut receiver.store().report_bytes, MOST_REPORT_BYTES);
+        work.round(TODAY + Duration::days(7)).unwrap();
+        assert_eq!(number(&receiver, "select count(*) from reports where named is null"), 1);
+        receiver.store().report_bytes = before;
+        work.round(TODAY + Duration::days(8)).unwrap();
+        assert_eq!(number(&receiver, "select count(*) from reports where named is null"), 0);
+    }
+
+    #[test]
     fn a_problem_goes_with_its_last_report_unless_it_has_an_issue() {
         for (issue, left) in [(false, 0), (true, 1)] {
             let (_folder, receiver, mut work) = trial();
@@ -152,7 +195,7 @@ mod tests {
             if issue {
                 store.issue_opened("me/example", &id, "example", 1, "", "2026-12-28", 0).unwrap();
             }
-            assert!(store.forget("030c1e3a9b7d4c2f8a6e0d1b3c5f7a9e").unwrap());
+            assert!(store.forget(ID, "2026-12-28").unwrap());
             drop(store);
             assert_eq!(number(&receiver, "select count(*) from reports"), 0);
             assert_eq!(number(&receiver, "select count(*) from problems"), left);

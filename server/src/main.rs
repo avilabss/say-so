@@ -43,6 +43,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let agent = Agent::new_with_config(
         Agent::config_builder()
+            // Both answer within a second. After this they are down, and someone who deletes a report may be waiting
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .max_redirects(0) // A repository or issue that moved is for whoever runs this to decide about
