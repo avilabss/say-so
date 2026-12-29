@@ -17,10 +17,6 @@ pub struct GitHub {
     pub key: String,
     /// The repository of each app
     pub issues: Vec<(String, String)>,
-    /// A private repository that tells of reports which a person wrote. Without it they are only on the dashboard
-    pub written: Option<String>,
-    /// How to reach the dashboard, for links in that repository
-    pub link: String,
     pub api: String,
 }
 
@@ -40,20 +36,20 @@ impl Settings {
         let issues = issues.split([',', ' ', '\n']).filter(|pair| !pair.is_empty()).map(|pair| {
             let (app, repository) =
                 pair.split_once('=').ok_or(format!("SAY_SO_GITHUB_ISSUES needs app=owner/name, not {pair}"))?;
-            Ok((app.to_owned(), is_repository("SAY_SO_GITHUB_ISSUES", repository)?))
+            Ok((app.to_owned(), is_repository(repository)?))
         });
         let issues: Vec<_> = issues.collect::<Result<_, String>>()?;
-        let written = value("SAY_SO_GITHUB_WRITTEN").map(|name| is_repository("SAY_SO_GITHUB_WRITTEN", &name)).transpose()?;
+        // Each app's issues are counted by the day and numbered, which has to be read back from one place
+        for (i, (app, _)) in issues.iter().enumerate() {
+            if issues[..i].iter().any(|(known, _)| known == app) {
+                return Err(format!("SAY_SO_GITHUB_ISSUES has more than one repository for {app}"));
+            }
+        }
         let github = match (value("SAY_SO_GITHUB_APP"), value("SAY_SO_GITHUB_KEY")) {
-            (Some(app), Some(key)) => Some(GitHub {
-                app,
-                key,
-                issues,
-                written,
-                link: value("SAY_SO_LINK").unwrap_or("http://127.0.0.1:8081".into()),
-                api: value("SAY_SO_GITHUB_API").unwrap_or("https://api.github.com".into()),
-            }),
-            (None, None) if issues.is_empty() && written.is_none() => None,
+            (Some(app), Some(key)) => {
+                Some(GitHub { app, key, issues, api: value("SAY_SO_GITHUB_API").unwrap_or("https://api.github.com".into()) })
+            }
+            (None, None) if issues.is_empty() => None,
             _ => return Err("GitHub needs both SAY_SO_GITHUB_APP and SAY_SO_GITHUB_KEY".into()),
         };
         Ok(Settings {
@@ -66,11 +62,11 @@ impl Settings {
     }
 }
 
-fn is_repository(setting: &str, name: &str) -> Result<String, String> {
+fn is_repository(name: &str) -> Result<String, String> {
     let part = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
     match name.split_once('/') {
         Some((owner, repository)) if part(owner) && part(repository) => Ok(name.into()),
-        _ => Err(format!("{setting} needs a repository like owner/name, not {name}")),
+        _ => Err(format!("SAY_SO_GITHUB_ISSUES needs a repository like owner/name, not {name}")),
     }
 }
 
@@ -94,9 +90,11 @@ mod tests {
         let whole = [("SAY_SO_GITHUB_APP", "1"), ("SAY_SO_GITHUB_KEY", "k"), ("SAY_SO_GITHUB_ISSUES", "one=me/one, two=me/two")];
         let github = read(&whole).unwrap().github.unwrap();
         assert_eq!(github.issues, [("one".into(), "me/one".into()), ("two".into(), "me/two".into())]);
-        assert!(github.written.is_none());
-        for wrong in [&whole[1..], &whole[2..], &[("SAY_SO_GITHUB_WRITTEN", "me/../x")], &[("SAY_SO_GITHUB_ISSUES", "me/one")]] {
+        for wrong in [&whole[1..], &whole[2..], &[("SAY_SO_GITHUB_ISSUES", "me/one")]] {
             assert!(read(wrong).is_err(), "{wrong:?}");
+        }
+        for issues in ["one=me/one, one=me/two", "one=me/../x"] {
+            assert!(read(&[whole[0], whole[1], ("SAY_SO_GITHUB_ISSUES", issues)]).is_err(), "{issues}");
         }
     }
 }

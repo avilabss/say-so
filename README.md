@@ -8,7 +8,8 @@ Lets native apps report crashes and count their use, only after a yes and withou
 - **Small.** It uses the crash record the system keeps anyway, and one small server is enough.
 
 In the works: apps on Android, iPhone, iPad, Mac, Windows and Linux count and report crashes. The server shows the numbers, turns places in
-the code into names, hands reports to GlitchTip and keeps an issue on GitHub for each problem. Next are the first real apps.
+the code into names, hands reports to GlitchTip and keeps an issue on GitHub for each problem, and one for each report that a
+person wrote, without the words. Next are the first real apps.
 
 | | |
 |---|---|

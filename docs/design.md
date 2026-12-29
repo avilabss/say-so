@@ -190,16 +190,22 @@ server compares its problems with the issues and corrects the difference, so a m
 
 - **An issue holds** the function names and lines, kind, app versions, systems, counts and "1 report has a note". Never the device
   model, a report's `id` or anything not found in our own symbol files. A sender can so choose among our words but not write any.
-- **At most 10 new issues a day per product,** in all its repositories together, since invented positions do point at real functions. The rest wait in the
-  dashboard. Counts are updated at most once an hour; GitHub allows
+- **At most 10 new issues a day per product,** since anyone can invent reports, and invented positions do point at real functions. Up to 5 of them
+  are about what people wrote. Those are opened first when the day begins, so a flood of either kind leaves room for the other. The rest wait on
+  the dashboard. Counts are updated at most once an hour; GitHub allows
   [500 changes an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 - **Reopening.** Only a report from a version that was announced after the issue was closed reopens it. GlitchTip's own rule can't be used: it
   reopened a problem when an *older* version reported it (**m**). An issue closed as not planned or as a duplicate stays closed, and a
   deleted one isn't opened again.
-- **"Report a problem"** is on the dashboard. One setting names a private repository where an issue tells of each new one and links to it, but
-  doesn't have the person's words: an issue keeps every earlier text and
+- **"Report a problem"** opens an issue too, one for each report, in the same repository. That may be public, and the app promises that only we
+  read what someone writes. So the issue says only that somebody reported a problem, the version, the system, the day it came in, and a running
+  number, by which the dashboard finds the text. It doesn't have the version of the system, which is the sender's text, nor the `id`, with which
+  the report can be deleted. It is opened once that day is over in UTC, as GitHub shows the minute of opening.
+- **The words can't be in an issue,** not even in a private one: it keeps every earlier text and
   [an app can't delete one](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue), so they could go neither after 90 days nor
-  when someone asks. The server checks before each round that the repository is still private.
+  when someone asks. When the report is deleted, its issue stays, and the dashboard says for its number that the text is gone.
+- **A number is given once.** The server reads the repository before it gives the next one, so that after a restored backup a number in an old
+  issue can't lead to what someone else wrote.
 
 ## Stores and law
 
@@ -211,7 +217,8 @@ This is a reading of the sources, not legal advice.
   and the Council wants [an exemption for all](https://data.consilium.europa.eu/doc/document/ST-14756-2026-INIT/en/pdf), but that isn't
   law. Asking first is right everywhere: two equal answers, counting and reports asked separately, a no as easy to change as a yes.
 - **Privacy policy.** Needed by both stores. It names who is responsible, the hosting company, 90 days for reports, and that addresses
-  arrive with every connection but aren't stored. The host needs a data processing agreement.
+  arrive with every connection but aren't stored. It also says that public issues tell that a problem was reported, with the version, the system
+  and the day, and that these stay. The host needs a data processing agreement.
 - **Apple.** [Product improvement data with a clear opt-in](https://developer.apple.com/app-store/app-privacy-details/) may be left
   off the label. We suggest declaring it anyway: *Product Interaction*, *Crash Data* and *Customer Support* (the note), not linked to the user, not used for tracking.
 - **Google.** The [data safety form](https://support.google.com/googleplay/android-developer/answer/10787469) has no such exception: *App
@@ -241,6 +248,8 @@ start nobody knows the app yet. It is a card that blocks nothing; closing it is 
 Settings offer *Ask*, *Always* and *Never*. After sending, the report's number is shown for anyone who wants it deleted later. "Report a
 problem" uses the same sheet and adds: "We can't reply, because we don't know who you are."
 
+"Only we read it" is about the words, and holds with public [issues](#github): they never have any of them.
+
 ## What it costs
 
 | Daily users | Messages a second, average | Traffic a month | Reports in 90 days | Server a month |
@@ -269,7 +278,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 | The app sends its last counted day | Simpler, but puts a date from the person's past on the wire |
 | A random number per count, against doubles | Exact, but looks like the ID we promise not to have, and nobody outside could check that we forget it |
 | One random feature per day instead of all | Harder to recognise anyone by, but at 1,000 users and 8 features only 125 answers each. Adding up at once and coarse steps have to do |
-| What a person wrote, in a private issue | Couldn't be deleted again, see [GitHub](#github) |
+| What a person wrote, in an issue | Couldn't be deleted again, see [GitHub](#github) |
 | A personal GitHub token | Would write issues in a person's name, with that person's rights |
 | Proof of a genuine app from Apple or Google | Sends data to them, and doesn't exist on Linux or for downloads outside the stores |
 

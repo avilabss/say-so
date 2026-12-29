@@ -48,6 +48,21 @@ impl Known {
     }
 }
 
+/// A report that a person wrote, as far as an issue tells of it
+pub struct Written {
+    pub id: String,
+    pub version: String,
+    pub system: String,
+    /// When it came in, by our clock
+    pub day: String,
+}
+
+pub struct Opened {
+    pub all: i64,
+    /// About what people wrote
+    pub written: i64,
+}
+
 pub struct Issue {
     pub about: String,
     pub number: i64,
@@ -150,22 +165,52 @@ impl Store {
         self.db.prepare_cached(&sql)?.query_map(params![app, repository, most], Known::from)?.collect()
     }
 
-    /// Reports that a person wrote and that nobody was told about: id, version, system
-    pub fn unannounced(&self, app: &str, repository: &str, most: i64) -> Result<Vec<(String, String, String)>> {
+    /// Reports that a person wrote before today and that have no issue in this repository, oldest first
+    pub fn written_without_issue(&self, app: &str, repository: &str, today: &str, most: i64) -> Result<Vec<Written>> {
         self.db
             .prepare_cached(
-                "select id, version, body ->> 'system' from reports where kind = 'problem' and app = ?1
-                 and not exists(select 1 from issues where repository = ?2 and about = reports.id) order by day limit ?3",
+                "select id, version, body ->> 'system', day from reports where kind = 'problem' and app = ?1 and day < ?3
+                 and not exists(select 1 from issues where repository = ?2 and about = 'written ' || reports.number)
+                 order by day, row limit ?4",
             )?
-            .query_map(params![app, repository, most], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map(params![app, repository, today, most], |row| {
+                Ok(Written { id: row.get(0)?, version: row.get(1)?, system: row.get(2)?, day: row.get(3)? })
+            })?
             .collect()
     }
 
-    /// How many issues were opened for an app on a day, in all repositories
-    pub fn opened(&self, app: &str, day: &str) -> Result<i64> {
-        self.db
-            .prepare_cached("select count(*) from issues where app = ? and opened = ?")?
-            .query_row([app, day], |row| row.get(0))
+    /// The number that stands for a report in its issue, from now on. None if the report was deleted meanwhile.
+    pub fn number(&mut self, app: &str, id: &str) -> Result<Option<i64>> {
+        let tx = self.db.transaction()?;
+        let known: Option<Option<i64>> =
+            tx.query_row("select number from reports where id = ?", [id], |row| row.get(0)).optional()?;
+        let number = match known {
+            Some(None) => tx.query_row(
+                "insert into last_numbers values(?, 1) on conflict do update set last = last + 1 returning last",
+                [app],
+                |row| row.get(0),
+            )?,
+            Some(number) => return Ok(number),
+            None => return Ok(None),
+        };
+        tx.execute("update reports set number = ? where id = ?", params![number, id])?;
+        tx.commit()?;
+        Ok(Some(number))
+    }
+
+    /// An issue has this number, which a restored backup may not know.
+    pub fn number_is_used(&self, app: &str, number: u32) -> Result<()> {
+        self.db.execute(
+            "insert into last_numbers values(?, ?) on conflict do update set last = max(last, excluded.last)",
+            params![app, number],
+        )?;
+        Ok(())
+    }
+
+    /// How many issues were opened for an app on a day
+    pub fn opened(&self, app: &str, day: &str) -> Result<Opened> {
+        let sql = "select count(*), count(*) filter (where about like 'written %') from issues where app = ? and opened = ?";
+        self.db.prepare_cached(sql)?.query_row([app, day], |row| Ok(Opened { all: row.get(0)?, written: row.get(1)? }))
     }
 
     /// The issues in a repository about an app's problems

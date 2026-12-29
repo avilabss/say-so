@@ -36,11 +36,9 @@ services:
     volumes: ["counts:/data"]
     environment:
       SAY_SO_GLITCHTIP: http://${GLITCHTIP_KEY:?a UUID without hyphens}@glitchtip:8000/1
-      SAY_SO_LINK: http://${PRIVATE_ADDRESS}:8081
       SAY_SO_GITHUB_APP:
       SAY_SO_GITHUB_KEY:
       SAY_SO_GITHUB_ISSUES:
-      SAY_SO_GITHUB_WRITTEN:
     networks: [public, private]
 
   glitchtip:

@@ -2,7 +2,9 @@
 //! from a network you trust.
 use crate::messages::{DAY, Report, Step, is_name, is_version};
 use crate::names::{Named, Origin, line};
-use crate::numbers::{Asked, Feature, Kept, NOTES_A_PAGE, Shown, Sum, Used, all_apps, newest_of, report};
+use crate::numbers::{
+    Asked, Feature, Kept, NOTES_A_PAGE, Shown, Sum, Used, Written, all_apps, apps_with_numbers, newest_of, report, written,
+};
 use crate::receive::Receiver;
 use crate::store::OTHER;
 use crate::symbols::{Symbols, Useless};
@@ -35,6 +37,7 @@ pub fn router(receiver: Arc<Receiver>, file: PathBuf, symbols: Arc<Symbols>, upl
         .route("/", get(page))
         .route("/problems/{id}", get(problem_page))
         .route("/reports/{id}", get(report_page).delete(forget))
+        .route("/written", get(written_page))
         .route("/releases/{app}/{version}", put(announce))
         .route("/symbols/{app}/{version}/{build}", put(add_symbols))
         .with_state(Private { receiver, file: Arc::new(file), symbols, uploads, reading: Default::default() })
@@ -150,6 +153,26 @@ async fn report_page(State(private): State<Private>, Path(id): Path<String>) -> 
     .await
 }
 
+#[derive(Deserialize)]
+struct Asking {
+    app: String,
+    number: i64,
+}
+
+/// From the number in an issue to what the person wrote
+async fn written_page(State(private): State<Private>, Query(Asking { app, number }): Query<Asking>) -> Response {
+    drawn(private, move |db, _| {
+        Ok(match written(db, &app, number)? {
+            Written::Here(id) => Redirect::to(&format!("/reports/{id}")).into_response(),
+            Written::Gone(issue) => (StatusCode::NOT_FOUND, draw_gone(&app, number, issue).into_response_page()).into_response(),
+            Written::NotYet => {
+                (StatusCode::NOT_FOUND, format!("No report of {app} has the number {number} yet.")).into_response()
+            }
+        })
+    })
+    .await
+}
+
 /// Draws with a connection of its own, so that a long look at the numbers never holds up what comes in.
 async fn drawn(
     private: Private,
@@ -223,6 +246,8 @@ fn draw(
     let doubts = asked.doubts()?;
     let reports = asked.reports()?;
     let (problems, notes, nameless) = (asked.problems()?, asked.notes(newer)?, asked.without_names()?);
+    let numbered = apps_with_numbers(db)?.into_iter().filter(|known| app.as_ref().is_none_or(|app| app == known));
+    let numbered: Vec<String> = numbered.collect();
     let link = |app: Option<&str>, days: i64| match app {
         Some(app) => format!("?app={app}&days={days}"),
         None => format!("?days={days}"),
@@ -279,7 +304,7 @@ fn draw(
                                     p.note {
                                         (problem.app) " " (problem.versions.replace(',', ", ")) " · "
                                         a href=(format!("/problems/{}", problem.id)) { "Newest report" }
-                                        @if let Some(issue) = &problem.issue { " · " a href=(format!("https://github.com/{issue}")) { "Issue" } }
+                                        (issue(problem.issue.as_deref()))
                                     " · as in " (problem.stack_version) ":"
                                     }
                                     pre { (problem.stack) }
@@ -293,9 +318,16 @@ fn draw(
                                 @for report in &nameless { (listed(report, html! { (missing(symbols, &report.body)) })) }
                             }
                         }
-                        @if !notes.is_empty() {
+                        @if !notes.is_empty() || !numbered.is_empty() {
                             section.wide id="written" {
                                 h2 { "What people wrote" }
+                                @if !numbered.is_empty() {
+                                    form.note action="/written" {
+                                        label { "Report " input name="number" type="number" min="1" required; }
+                                        label { " of " select name="app" { @for app in &numbered { option { (app) } } } } " "
+                                        button { "Find what an issue is about" }
+                                    }
+                                }
                                 @for report in notes.iter().take(NOTES_A_PAGE) { (listed(report, html! { (note(&report.body)) })) }
                                 @if notes.len() > NOTES_A_PAGE {
                                     p { a href=(format!("{}&notes={}#written", link(app.as_deref(), period), newer + NOTES_A_PAGE)) { "Older ones" } }
@@ -331,11 +363,41 @@ fn draw(
 fn listed(report: &Kept, what: Html) -> Html {
     html! {
         p.listed {
-            a href=(format!("/reports/{}", report.id)) { (report.kind) " in " (report.app) " " (report.version) }
+            a href=(format!("/reports/{}", report.id)) { (heading(report)) }
+            (issue(report.issue.as_deref()))
             time { (report.day) }
         }
         p.written { (what) }
     }
+}
+
+/// With the number that its issue has
+fn heading(report: &Kept) -> String {
+    let number = report.number.map_or(String::new(), |number| format!(", report {number}"));
+    format!("{} in {} {}{number}", report.kind, report.app, report.version)
+}
+
+fn issue(address: Option<&str>) -> Html {
+    html! { @if let Some(address) = address { " · " a href=(format!("https://github.com/{address}")) { "Issue" } } }
+}
+
+/// For a number that is still in an issue
+fn draw_gone(app: &str, number: i64, address: Option<String>) -> Html {
+    sheet(
+        "Deleted",
+        html! {
+            header { h1 { "Report " (number) " of " (app) " isn't here any more" } nav { a href="/" { "All" } } }
+            main {
+                section.wide {
+                    p {
+                        "What the person wrote was deleted, either because someone asked for it or because it was 90 days old. After a restored
+                        backup it may be here under a later number, or have come after that backup."
+                    }
+                    p { "The issue never had any of it, so it can stay or be closed." (issue(address.as_deref())) }
+                }
+            }
+        },
+    )
 }
 
 fn note(body: &str) -> String {
@@ -361,8 +423,9 @@ fn draw_report(symbols: &Symbols, Shown { report, named, same }: &Shown) -> Html
     sheet(
         &report.id,
         html! {
-            header { h1 { (report.kind) " in " (report.app) " " (report.version) } nav { a href="/" { "All" } } }
+            header { h1 { (heading(report)) } nav { a href="/" { "All" } } }
             main {
+                @if report.issue.is_some() { p.wide { "Told of on GitHub, without what the person wrote" (issue(report.issue.as_deref())) } }
                 @if !note.is_empty() { section.wide { h2 { "What the person wrote" } p.written { (note) } } }
                 @if named.is_none() && report.kind != "problem" {
                     section.wide { h2 { "Waiting for symbols" } p.written { (missing(symbols, &report.body)) } }
@@ -541,6 +604,25 @@ mod tests {
             assert_eq!(page.contains(&format!("?days=30&amp;notes={}#written", newer + 20)), has_more);
         }
         assert_eq!(seen, 45);
+    }
+
+    #[test]
+    fn a_number_from_an_issue_is_explained_when_its_report_is_gone() {
+        let mut store = Store::in_memory();
+        store.announce("example", "1.4.0", &[], 0).unwrap();
+        store.number_is_used("example", 12).unwrap();
+        store.issue_opened("me/example", "written 12", "example", 40, "", "2026-12-28", 0).unwrap();
+        let Written::Gone(issue) = written(&store.db, "example", 12).unwrap() else { panic!("it was here") };
+        let page = draw_gone("example", 12, issue).into_string();
+        assert!(page.contains("Report 12 of example isn't here any more") && page.contains("github.com/me/example/issues/40"));
+        assert!(matches!(written(&store.db, "example", 13).unwrap(), Written::NotYet));
+
+        // The way there is on the page even if nobody wrote anything lately
+        let folder = tempfile::tempdir().unwrap();
+        let symbols = Symbols::open(folder.path().into()).unwrap();
+        let choice = Choice { app: None, days: None, notes: None };
+        let page = draw(&store.db, &symbols, &BTreeMap::new(), choice, date!(2026 - 12 - 28)).unwrap().into_string();
+        assert!(page.contains(r#"action="/written""#));
     }
 
     #[test]

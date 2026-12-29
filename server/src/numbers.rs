@@ -1,6 +1,6 @@
 //! The questions the dashboard asks of the sums.
 use crate::messages::Step;
-use rusqlite::{Connection, OptionalExtension, Result, Row, ToSql, named_params};
+use rusqlite::{Connection, OptionalExtension, Result, Row, ToSql, named_params, params};
 use std::collections::BTreeMap;
 
 /// A sum that may hold doubles: `most` with every message that was sent again, `least` without them.
@@ -38,6 +38,10 @@ pub struct Kept {
     pub version: String,
     pub kind: String,
     pub body: String,
+    /// What its issue calls it, if a person wrote it
+    pub number: Option<i64>,
+    /// owner/name/issues/12
+    pub issue: Option<String>,
 }
 
 /// A problem as the dashboard lists it
@@ -203,7 +207,7 @@ impl Asked<'_> {
     fn newest(&self, which: &str, after: usize, most: usize) -> Result<Vec<Kept>> {
         self.list(
             &format!(
-                "select id, day, app, version, kind, body from reports
+                "select {KEPT} from reports
                  where {which} and day >= :from and (:app is null or app = :app) order by day desc, row desc limit {most} offset {after}"
             ),
             kept,
@@ -211,8 +215,20 @@ impl Asked<'_> {
     }
 }
 
+const KEPT: &str = "id, day, app, version, kind, body, number, (select repository || '/issues/' || issues.number from issues
+    where issues.app = reports.app and about = 'written ' || reports.number)";
+
 fn kept(row: &Row) -> Result<Kept> {
-    Ok(Kept { id: row.get(0)?, day: row.get(1)?, app: row.get(2)?, version: row.get(3)?, kind: row.get(4)?, body: row.get(5)? })
+    Ok(Kept {
+        id: row.get(0)?,
+        day: row.get(1)?,
+        app: row.get(2)?,
+        version: row.get(3)?,
+        kind: row.get(4)?,
+        body: row.get(5)?,
+        number: row.get(6)?,
+        issue: row.get(7)?,
+    })
 }
 
 /// Each can have 4,000 bytes to read
@@ -228,8 +244,8 @@ pub struct Shown {
 }
 
 pub fn report(db: &Connection, id: &str) -> Result<Option<Shown>> {
-    let sql = "select id, day, app, version, kind, body, named from reports where id = ?";
-    let found = db.query_row(sql, [id], |row| Ok((kept(row)?, row.get(6)?))).optional()?;
+    let sql = format!("select {KEPT}, named from reports where id = ?");
+    let found = db.query_row(&sql, [id], |row| Ok((kept(row)?, row.get(8)?))).optional()?;
     let Some((report, named)) = found else { return Ok(None) };
     let same = "select id from reports where problem = (select problem from reports where id = ?1) and id <> ?1
                 order by day desc limit 20";
@@ -240,6 +256,33 @@ pub fn report(db: &Connection, id: &str) -> Result<Option<Shown>> {
 /// The newest report of a problem
 pub fn newest_of(db: &Connection, problem: &str) -> Result<Option<String>> {
     db.query_row("select id from reports where problem = ? order by day desc limit 1", [problem], |row| row.get(0)).optional()
+}
+
+/// What a number in an issue stands for
+pub enum Written {
+    /// The report with this `id`
+    Here(String),
+    /// It was here. Its issue, unless that is unknown too
+    Gone(Option<String>),
+    NotYet,
+}
+
+pub fn written(db: &Connection, app: &str, number: i64) -> Result<Written> {
+    let id = db.query_row("select id from reports where app = ? and number = ?", params![app, number], |row| row.get(0));
+    if let Some(id) = id.optional()? {
+        return Ok(Written::Here(id));
+    }
+    let given = "select 1 from last_numbers where app = ? and ? between 1 and last";
+    if !db.prepare(given)?.exists(params![app, number])? {
+        return Ok(Written::NotYet);
+    }
+    let issue = "select repository || '/issues/' || number from issues where app = ? and about = 'written ' || ?";
+    Ok(Written::Gone(db.query_row(issue, params![app, number], |row| row.get(0)).optional()?))
+}
+
+/// Apps with an issue about something that a person wrote
+pub fn apps_with_numbers(db: &Connection) -> Result<Vec<String>> {
+    db.prepare("select app from last_numbers order by app")?.query_map([], |row| row.get(0))?.collect()
 }
 
 pub fn all_apps(db: &Connection) -> Result<Vec<String>> {

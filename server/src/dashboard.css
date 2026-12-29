@@ -58,6 +58,9 @@ summary time { float: right; color: var(--quiet); }
 .listed { border-top: 1px solid var(--line); padding-top: 8px; }
 .listed time { float: right; color: var(--quiet); }
 .written { white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 0 10px; }
+form.note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+form.note input { width: 6em; }
+form.note input, form.note select, form.note button { font: inherit; }
 .trouble { color: var(--odd); overflow-wrap: anywhere; }
 .theirs { color: var(--quiet); }
 a { color: inherit; }

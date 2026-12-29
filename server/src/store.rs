@@ -38,12 +38,16 @@ create table if not exists reports(
     id text not null unique, day text not null, app text not null, version text not null, kind text not null, body text not null,
     named text, -- its errors with names, null while it waits for symbols
     problem text,
-    passed_on integer not null default 0 -- to GlitchTip
+    passed_on integer not null default 0, -- to GlitchTip
+    number integer -- of one that a person wrote, once it has an issue: 1, 2, 3 for each app
 );
 create index if not exists reports_by_day on reports(day);
 create index if not exists reports_by_problem on reports(problem);
 create index if not exists reports_waiting on reports(day) where named is null;
 create index if not exists reports_to_pass_on on reports(day) where passed_on = 0;
+create index if not exists reports_by_number on reports(app, number) where number is not null;
+-- Outlives the reports, as their issues do: a number that is public must never lead to what someone else wrote
+create table if not exists last_numbers(app text primary key, last integer not null) without rowid;
 create table if not exists deleted(id text primary key, day text not null) without rowid; -- because someone asked for it
 create table if not exists problems(
     id text primary key, app text not null, kind text not null, title text not null,
@@ -53,7 +57,7 @@ create table if not exists problems(
 create table if not exists reported(
     problem text, version text, system text, n integer not null, primary key(problem, version, system)) without rowid;
 create table if not exists issues(
-    repository text, about text, -- a problem, or a report that a person wrote
+    repository text, about text, -- a problem's id, or 'written 12' for a report that a person wrote, by its number
     app text not null, number integer not null, opened text not null, body text not null,
     written integer not null, -- when, in seconds since 1970, as is the next
     closed integer, -- null while it is open

@@ -70,14 +70,14 @@ SAY_SO_GITHUB_APP=Iv23...                                # its client ID
 SAY_SO_GITHUB_KEY="-----BEGIN RSA PRIVATE KEY-----
 ...
 -----END RSA PRIVATE KEY-----"
-SAY_SO_GITHUB_ISSUES=example=me/example,other=me/other   # the repository for each app's crashes
-SAY_SO_GITHUB_WRITTEN=me/private                         # optional, see below
+SAY_SO_GITHUB_ISSUES=example=me/example,other=me/other   # one repository for each app, which can be public
 ```
 
 `docker compose up -d` applies it. Within five minutes each problem in your own code has an issue, at most 10 new ones a day for each app.
 
-What people write themselves is on the dashboard only. With `SAY_SO_GITHUB_WRITTEN`, a new issue tells you of each and links to the dashboard, without
-their words. It has to be a private repository, or nothing is written there.
+What people write themselves is on the dashboard only. After midnight UTC each such report gets an issue in the same repository, at most 5
+of those 10. It says that someone reported a problem, the version, the system, the day and a number. Enter that number on the dashboard, under
+"What people wrote", to read the text. Don't quote it in the issue: the app promises that only you read it.
 
 ## Backups
 
@@ -102,10 +102,15 @@ After that `docker compose up -d`. The users of GlitchTip are in the backup too.
   features. With the time of now, issues that were closed since then would open again for them.
 - **Deleted reports:** run `forget.sh` again for each.
 
+A report that a person wrote can get a second issue, if its first was opened after the backup. The number in the first then leads to nothing.
+
 ## When someone wants their report deleted
 
 `./forget.sh 5f0c...` with the number that the app showed. It deletes the report here and in GlitchTip, and one that only arrives
 later isn't kept. If GlitchTip was slow, the next nightly backup deletes its copy. The backups still have it until they are deleted.
+
+It needs those 32 digits, which the app showed to the sender alone. The short number in an issue is there for everyone to read, so it proves nothing. An issue about
+a deleted report can stay, as it has nothing of it. The dashboard then says for its number that the report is gone.
 
 ## Addresses of senders
 

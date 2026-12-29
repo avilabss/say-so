@@ -1,7 +1,6 @@
 //! Keeps the issues on GitHub as the problems are. Every round compares all of them, so a missed one does no harm.
 use crate::messages::DAY;
-use crate::numbers::all_apps;
-use crate::problems::Known;
+use crate::problems::{Known, Written};
 use crate::receive::Receiver;
 use crate::settings::GitHub;
 use aws_lc_rs::{rand::SystemRandom, rsa::KeyPair, signature::RSA_PKCS1_SHA256};
@@ -13,8 +12,11 @@ use std::{collections::BTreeSet, collections::HashMap, thread::sleep, time::Dura
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ureq::{Agent, Body, http::Response};
 
-/// For each app and day, in all its repositories together, since invented reports can point at real functions
+/// For each app and day, since invented reports can point at real functions
 const MOST_NEW_A_DAY: i64 = 10;
+/// Of those, about what people wrote, which anyone can invent too. They come first, and which ones are due is settled when the day
+/// begins, so no number of problems takes their place. Half, so that a flood of them leaves as many for problems
+const MOST_WRITTEN_A_DAY: i64 = 5;
 /// Counts change all the time, and each change of an issue is one of the 500 changes an hour that GitHub allows
 const SECONDS_BETWEEN_CHANGES: i64 = 3600;
 /// Twelve rounds an hour stay under those 500 with this, new ones included
@@ -34,8 +36,6 @@ pub struct Bridge {
     /// When a repository was last read whole, so that only what changed since has to be read. Not kept over a restart, which so
     /// reads everything once more
     read: HashMap<String, i64>,
-    /// Repositories that may have issues of ours which we don't know. Until they are read, their apps get no new ones anywhere
-    unsure: BTreeSet<String>,
     /// GitHub asked to be left alone until then
     not_before: i64,
 }
@@ -70,11 +70,6 @@ struct Ourselves {
 }
 
 #[derive(Deserialize)]
-struct Repository {
-    private: bool,
-}
-
-#[derive(Deserialize)]
 struct Listed {
     number: i64,
     user: Option<Author>,
@@ -103,8 +98,7 @@ impl Bridge {
             _ => return Err(wrong(&"not RSA")),
         };
         let key = key.map_err(|error| wrong(&error))?;
-        let unsure = repositories(&settings);
-        Ok(Bridge { agent, settings, key, pause: PAUSE, author: None, read: HashMap::new(), unsure, not_before: 0 })
+        Ok(Bridge { agent, settings, key, pause: PAUSE, author: None, read: HashMap::new(), not_before: 0 })
     }
 
     /// Everything once. Says what didn't work.
@@ -115,28 +109,12 @@ impl Bridge {
         }
         let mut troubles = vec![];
         let mut changes = MOST_CHANGES_A_ROUND;
-        // All are read before anything is written, as an app's ten new issues a day are for all its repositories together
-        let mut tokens = vec![];
-        let all = repositories(&self.settings);
-        for repository in &all {
-            match self.catch_up(receiver, repository, now) {
-                Ok(token) => tokens.push((repository, token)),
-                Err(trouble) => {
-                    if matches!(trouble, Trouble::Gone) {
-                        self.unsure.remove(repository);
-                    }
-                    if self.note(trouble, repository, &mut troubles) {
-                        return Err(troubles.join("; "));
-                    }
-                }
-            }
-        }
-        for (repository, token) in tokens {
-            if let Err(trouble) = self.tell(receiver, repository, token, now, &mut changes) {
-                self.unsure.insert(repository.clone()); // An issue may be there although no answer came
-                if self.note(trouble, repository, &mut troubles) {
-                    break;
-                }
+        let repositories: BTreeSet<String> = self.settings.issues.iter().map(|(_, repository)| repository.clone()).collect();
+        for repository in &repositories {
+            if let Err(trouble) = self.keep_up(receiver, repository, now, &mut changes)
+                && self.note(trouble, repository, &mut troubles)
+            {
+                break;
             }
         }
         if troubles.is_empty() { Ok(()) } else { Err(troubles.join("; ")) }
@@ -156,8 +134,15 @@ impl Bridge {
         is_the_end
     }
 
-    /// Learns what happened in a repository since the last time. Gives the token to write there.
-    fn catch_up(&mut self, receiver: &Receiver, repository: &str, now: OffsetDateTime) -> Result<String, Trouble> {
+    /// Reads a repository before anything is written there. So an issue whose opening was never confirmed is found, and one that a
+    /// restored backup doesn't know, with its number and its day.
+    fn keep_up(
+        &mut self,
+        receiver: &Receiver,
+        repository: &str,
+        now: OffsetDateTime,
+        changes: &mut usize,
+    ) -> Result<(), Trouble> {
         let us = self.sign(now)?;
         let author = match &self.author {
             Some(author) => author.clone(),
@@ -176,27 +161,15 @@ impl Bridge {
         self.read_issues(receiver, repository, &token.token, &author, since, now.unix_timestamp())?;
         // A minute less, as their clock and ours can differ
         self.read.insert(repository.into(), now.unix_timestamp() - 60);
-        self.unsure.remove(repository);
-        Ok(token.token)
-    }
 
-    /// Brings the issues of a repository up to date.
-    fn tell(
-        &self,
-        receiver: &Receiver,
-        repository: &str,
-        token: String,
-        now: OffsetDateTime,
-        changes: &mut usize,
-    ) -> Result<(), Trouble> {
         let today = now.date().format(DAY)?;
-        let mut visit = Visit { bridge: self, receiver, repository, token, now: now.unix_timestamp(), today, changes };
+        let now = now.unix_timestamp();
+        let mut visit = Visit { bridge: self, receiver, repository, token: token.token, now, today, changes };
         for (app, _) in self.settings.issues.iter().filter(|(_, known)| known == repository) {
-            visit.write_changes(app)?;
+            // Changes last: those of hundreds of old issues could take up every round
+            visit.open_written(app)?;
             visit.open_new(app)?;
-        }
-        if self.settings.written.as_deref() == Some(repository) {
-            visit.tell_of_written()?;
+            visit.write_changes(app)?;
         }
         Ok(())
     }
@@ -228,6 +201,9 @@ impl Bridge {
                 if let Some((app, about)) = marked(body) {
                     let day = OffsetDateTime::parse(&issue.created_at, &Rfc3339)?.date().format(DAY)?;
                     store.issue_opened(repository, about, app, issue.number, body, &day, now)?;
+                    if let Some(number) = about.strip_prefix("written ").and_then(|number| number.parse().ok()) {
+                        store.number_is_used(app, number)?;
+                    }
                 }
                 let closed = issue.closed_at.as_deref().map(|at| OffsetDateTime::parse(at, &Rfc3339)).transpose()?;
                 let settled = matches!(issue.state_reason.as_deref(), Some("not_planned" | "duplicate"));
@@ -273,10 +249,6 @@ impl Bridge {
     }
 }
 
-fn repositories(settings: &GitHub) -> BTreeSet<String> {
-    settings.issues.iter().map(|(_, repository)| repository.clone()).chain(settings.written.clone()).collect()
-}
-
 /// One repository in one round
 struct Visit<'a> {
     bridge: &'a Bridge,
@@ -317,7 +289,7 @@ impl Visit<'_> {
     }
 
     fn open_new(&mut self, app: &str) -> Result<(), Trouble> {
-        let left = self.left(app)?;
+        let left = self.left(app, false)?;
         let problems = self.receiver.store().without_issue(app, self.repository, left)?;
         for problem in problems {
             let text = body(&problem, &self.receiver.store().seen(&problem.id)?);
@@ -326,40 +298,28 @@ impl Visit<'_> {
         Ok(())
     }
 
-    /// Not the words themselves: an issue keeps every earlier text, and an app can't delete one. So they could neither go after
-    /// 90 days nor when someone asks.
-    fn tell_of_written(&mut self) -> Result<(), Trouble> {
-        // Asked every time, as someone may have made it public since
-        let known: Repository = self.bridge.get(&self.token, &format!("repos/{}", self.repository))?;
-        if !known.private {
-            return Err(Trouble::Other("is public, so nothing is said there about what people wrote".into()));
-        }
-        let apps = all_apps(&self.receiver.store().db)?;
-        for app in apps {
-            let left = self.left(&app)?;
-            let reports = self.receiver.store().unannounced(&app, self.repository, left)?;
-            for (id, version, system) in reports {
-                let title = format!("Someone wrote about {app} {version} on {system}");
-                let link = self.bridge.settings.link.trim_end_matches('/');
-                let mark = mark(&app, &id);
-                let text =
-                    format!("Read it on the dashboard: {link}/reports/{id}\n\nIt is deleted there after 90 days.\n\n{mark}");
-                self.open(&app, &id, &title, &text)?;
-            }
+    /// One for each report that a person wrote, so that it isn't forgotten on the dashboard. Only once its day is over: GitHub shows
+    /// the minute at which an issue was opened, and that would tell when somebody wrote to us.
+    fn open_written(&mut self, app: &str) -> Result<(), Trouble> {
+        let left = self.left(app, true)?;
+        let reports = self.receiver.store().written_without_issue(app, self.repository, &self.today, left)?;
+        for report in reports {
+            // Before the issue is opened, so that it is known again if no answer comes
+            let number = self.receiver.store().number(app, &report.id)?;
+            let Some(number) = number else { continue };
+            let about = format!("written {number}");
+            let title = format!("Report {number}: someone had a problem with {} on {}", report.version, report.system);
+            self.open(app, &about, &title, &written_body(app, number, &report))?;
         }
         Ok(())
     }
 
-    /// How many issues may still be opened
-    fn left(&self, app: &str) -> Result<i64, Trouble> {
-        let settings = &self.bridge.settings;
-        let written = settings.written.iter();
-        let mut all = settings.issues.iter().filter(|(known, _)| known == app).map(|(_, repository)| repository).chain(written);
-        if all.any(|repository| self.bridge.unsure.contains(repository)) {
-            return Ok(0);
-        }
+    /// How many issues may still be opened, about what people wrote or about problems
+    fn left(&self, app: &str, written: bool) -> Result<i64, Trouble> {
         let opened = self.receiver.store().opened(app, &self.today)?;
-        Ok((MOST_NEW_A_DAY - opened).clamp(0, *self.changes as i64))
+        let left = MOST_NEW_A_DAY - opened.all;
+        let left = if written { left.min(MOST_WRITTEN_A_DAY - opened.written) } else { left };
+        Ok(left.clamp(0, *self.changes as i64))
     }
 
     fn open(&mut self, app: &str, about: &str, title: &str, text: &str) -> Result<(), Trouble> {
@@ -433,10 +393,22 @@ fn body(problem: &Known, seen: &[(String, String, i64)]) -> String {
     )
 }
 
+/// Public, and the app promises that only we read what someone writes. So only the version that we announced, the system from our own
+/// list, our day and our number: no note, no device, no version of the system, which is the sender's text, no `id`, with which the
+/// report could be deleted, and no address of the dashboard. No # before the number, as GitHub would link it to another issue.
+fn written_body(app: &str, number: i64, report: &Written) -> String {
+    let Written { version, system, day, .. } = report;
+    format!(
+        "Someone reported a problem with {version} on {system}. It came in on {day}, and our number for it is {number}.\n\n\
+         What they wrote isn't here, because only we read it.\n\n{}",
+        mark(app, &format!("written {number}")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{names::Problem, store::Store};
+    use crate::{names::Problem, numbers::written, store::Store};
     use aws_lc_rs::{encoding::AsDer, rsa::KeySize, signature, signature::KeyPair as _};
     use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, Method, StatusCode};
@@ -452,9 +424,8 @@ mod tests {
     struct There {
         issues: Vec<Value>,
         public_key: Vec<u8>,
-        is_private: bool,
-        /// The repository with this name
-        is_broken: Option<&'static str>,
+        /// When it opens issues
+        today: &'static str,
         /// Opens the next issue, but the answer gets lost
         loses_answer: bool,
         writes: usize,
@@ -488,8 +459,6 @@ mod tests {
                 Json(json!({ "id": 7, "slug": "say-so", "token": "for-an-hour" })).into_response()
             }
             _ if token != "for-an-hour" => StatusCode::UNAUTHORIZED.into_response(),
-            ("GET", ["repos", _, _]) => Json(json!({ "private": there.is_private })).into_response(),
-            ("GET", ["repos", _, name, "issues"]) if there.is_broken == Some(*name) => StatusCode::BAD_GATEWAY.into_response(),
             ("GET", ["repos", _, name, "issues"]) => {
                 let (page, size): (usize, usize) = (asked["page"].parse().unwrap(), asked["per_page"].parse().unwrap());
                 Json(
@@ -508,7 +477,7 @@ mod tests {
                 there.writes += 1;
                 let number = there.issues.len() + 1;
                 let mut issue = json!({ "in": name, "number": number, "user": { "login": "say-so[bot]" }, "state": "open", "closed_at": null,
-                            "created_at": "2026-12-28T10:00:00Z" });
+                            "created_at": format!("{}T10:00:00Z", there.today) });
                 issue.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
                 there.issues.push(issue.clone());
                 if std::mem::take(&mut there.loses_answer) {
@@ -544,6 +513,7 @@ mod tests {
         fn new() -> Trial {
             let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
             let there = GitHubItself::default();
+            there.lock().unwrap().today = "2026-12-28";
             there.lock().unwrap().public_key = key.public_key().as_ref().to_vec();
             let (tell, told) = std::sync::mpsc::channel();
             let router = Router::new().route("/{*path}", any(answer)).with_state(there.clone());
@@ -561,8 +531,6 @@ mod tests {
                 app: "Iv1.test".into(),
                 key: format!("-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----"),
                 issues: vec![("example".into(), "me/example".into())],
-                written: None,
-                link: "http://10.0.0.1:8081".into(),
                 api: api.clone(),
             });
             let receiver = Receiver::new(Store::in_memory(), || NOW.date());
@@ -591,6 +559,29 @@ mod tests {
                 stack: format!("{problem} (lib.rs:1)"),
             };
             store.found(&id, &found, "[]").unwrap();
+        }
+
+        /// What a person wrote
+        fn write(&mut self, day: &str, note: &str) -> String {
+            self.reports += 1;
+            let id = format!("{:032x}", self.reports);
+            let body = json!({ "system": "ios", "system_version": "call me", "device": "iPhone15,4", "note": note }).to_string();
+            let sql = "insert into reports(id, day, app, version, kind, body) values(?, ?, 'example', '1.4.0', 'problem', ?)";
+            self.receiver.store().db.execute(sql, [&id, day, &body]).unwrap();
+            id
+        }
+
+        /// As after a restart
+        fn restart(&mut self) {
+            self.bridge = Self::bridge((self.settings)());
+        }
+
+        /// The report that the dashboard shows for a number
+        fn find(&self, number: i64) -> Option<String> {
+            match written(&self.receiver.store().db, "example", number).unwrap() {
+                crate::numbers::Written::Here(id) => Some(id),
+                _ => None,
+            }
         }
 
         fn round(&mut self, now: OffsetDateTime) -> Result<(), String> {
@@ -675,58 +666,80 @@ mod tests {
     }
 
     #[test]
-    fn the_ten_are_for_an_app_and_not_for_each_repository() {
+    fn a_flood_of_either_kind_leaves_room_for_the_other() {
         let mut trial = Trial::new();
-        trial.bridge = Trial::bridge(GitHub { written: Some("me/private".into()), ..(trial.settings)() });
-        trial.there.lock().unwrap().is_private = true;
-        for i in 0..10 {
+        for i in 0..30 {
             trial.report(&format!("example::crash{i}"), "1.4.0");
         }
-        let sql = "insert into reports(id, day, app, version, kind, body)
-                   values('5f0c', '2026-12-28', 'example', '1.4.0', 'problem', '{\"system\":\"ios\",\"note\":\"Hi\"}')";
-        trial.receiver.store().db.execute(sql, []).unwrap();
+        (0..7).for_each(|_| _ = trial.write("2026-12-28", "Hi"));
         trial.round(NOW).unwrap();
         assert_eq!(trial.writes(), 10);
-        // Without memory of them, on the next day: these were opened yesterday
+
+        let written = |trial: &Trial, day: &str| trial.receiver.store().opened("example", day).unwrap().written;
+        let tomorrow = NOW + HOUR * 24;
+        trial.there.lock().unwrap().today = "2026-12-29";
+        trial.round(tomorrow).unwrap();
+        assert_eq!((trial.writes(), written(&trial, "2026-12-29")), (10, 5));
+        // Without memory of them there is no room for more on that day
         trial.receiver.store().db.execute("delete from issues", []).unwrap();
-        trial.bridge = Trial::bridge(GitHub { written: Some("me/private".into()), ..(trial.settings)() });
-        trial.round(NOW + HOUR * 24).unwrap();
-        assert_eq!(trial.receiver.store().opened("example", "2026-12-28").unwrap(), 10);
-        assert_eq!(trial.writes(), 1, "the written one, for which there is room again");
+        trial.restart();
+        trial.round(tomorrow + HOUR).unwrap();
+        assert_eq!((trial.writes(), written(&trial, "2026-12-29")), (0, 5));
     }
 
     #[test]
-    fn all_repositories_are_read_before_an_issue_is_opened() {
+    fn an_issue_about_what_someone_wrote_has_nothing_of_it() {
         let mut trial = Trial::new();
-        // This one comes later in the alphabet, and has ten from today that the restored backup doesn't know
-        let settings = |trial: &Trial| GitHub { written: Some("me/private".into()), ..(trial.settings)() };
-        trial.bridge = Trial::bridge(settings(&trial));
-        trial.there.lock().unwrap().is_private = true;
-        for i in 0..10 {
-            let sql = "insert into reports(id, day, app, version, kind, body)
-                       values(?, '2026-12-28', 'example', '1.4.0', 'problem', '{\"system\":\"ios\",\"note\":\"Hi\"}')";
-            trial.receiver.store().db.execute(sql, [format!("5f0{i}")]).unwrap();
-        }
+        let id = trial.write("2026-12-27", "I am Jane, me@example.org");
+        trial.round(NOW - HOUR * 11).unwrap();
+        assert_eq!(trial.writes(), 0, "at 23:00 of that day it would tell the hour");
         trial.round(NOW).unwrap();
-        assert_eq!(trial.writes(), 10);
-        trial.receiver.store().db.execute("delete from issues", []).unwrap();
-        trial.report("example::crash", "1.4.0");
-        trial.bridge = Trial::bridge(settings(&trial));
-        trial.there.lock().unwrap().is_broken = Some("private");
-        assert!(trial.round(NOW).unwrap_err().contains("me/private"));
-        assert_eq!(trial.writes(), 0, "there may be ten already");
-        trial.there.lock().unwrap().is_broken = None;
-        trial.round(NOW).unwrap();
-        assert_eq!(trial.writes(), 0, "there are ten already");
+        trial.round(NOW + HOUR * 2).unwrap();
+        assert_eq!(trial.writes(), 1);
+        let issue = trial.issue(1);
+        assert_eq!(issue["title"], "Report 1: someone had a problem with 1.4.0 on ios");
+        // The whole text, as every word of it is public
+        assert_eq!(
+            issue["body"],
+            "Someone reported a problem with 1.4.0 on ios. It came in on 2026-12-27, and our number for it is 1.\n\n\
+             What they wrote isn't here, because only we read it.\n\n<!-- say-so example written 1 -->"
+        );
+        assert_eq!(trial.find(1), Some(id.clone()));
+        let shown = crate::numbers::report(&trial.receiver.store().db, &id).unwrap().unwrap().report;
+        assert_eq!((shown.number, shown.issue.as_deref()), (Some(1), Some("me/example/issues/1")));
+    }
 
-        // The next day, one is opened but nobody hears of it
-        trial.receiver.store().db.execute("delete from issues where repository = 'me/private'", []).unwrap();
-        trial.there.lock().unwrap().issues.clear();
+    #[test]
+    fn a_number_never_leads_to_what_someone_else_wrote() {
+        let mut trial = Trial::new();
+        let first = trial.write("2026-12-27", "one");
+        trial.round(NOW).unwrap();
+        assert!(trial.receiver.forget(&first).unwrap());
+        let second = trial.write("2026-12-27", "two");
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.find(1), trial.find(2)), (None, Some(second)));
+        assert_eq!(trial.there.lock().unwrap().issues.len(), 2, "the issue of a deleted one stays");
+
+        // A backup from before all this is restored, and only then someone writes again
+        trial.receiver.store().db.execute_batch("delete from issues; delete from last_numbers; delete from reports").unwrap();
+        trial.restart();
+        let third = trial.write("2026-12-27", "three");
+        trial.round(NOW).unwrap();
+        assert_eq!((trial.find(1), trial.find(2), trial.find(3)), (None, None, Some(third)));
+        assert_eq!(trial.there.lock().unwrap().issues.len(), 3);
+    }
+
+    #[test]
+    fn an_issue_that_was_opened_without_an_answer_is_found_again() {
+        let mut trial = Trial::new();
+        let id = trial.write("2026-12-27", "Hi");
         trial.there.lock().unwrap().loses_answer = true;
         assert!(trial.round(NOW).unwrap_err().contains("me/example"));
-        assert_eq!(trial.writes(), 1, "none in the other repository until it is found");
         trial.round(NOW).unwrap();
-        assert_eq!(trial.writes(), 9);
+        assert_eq!(trial.writes(), 1);
+        assert_eq!(trial.find(1), Some(id.clone()));
+        let again = trial.receiver.store().number("example", &id).unwrap();
+        assert_eq!(again, Some(1), "a try that failed doesn't use up a number");
     }
 
     #[test]
@@ -772,23 +785,6 @@ mod tests {
         // It is still listed here, so this is about the try to change it
         trial.round(NOW + HOUR * 2).unwrap();
         assert_eq!(trial.there.lock().unwrap().issues.len(), 1);
-    }
-
-    #[test]
-    fn what_people_wrote_is_only_told_of_and_only_in_private() {
-        let mut trial = Trial::new();
-        trial.bridge = Trial::bridge(GitHub { issues: vec![], written: Some("me/private".into()), ..(trial.settings)() });
-        let sql = "insert into reports(id, day, app, version, kind, body)
-                   values('5f0c', '2026-12-28', 'example', '1.4.0', 'problem', '{\"system\":\"ios\",\"note\":\"I am Jane\"}')";
-        trial.receiver.store().db.execute(sql, []).unwrap();
-        assert!(trial.round(NOW).unwrap_err().contains("is public"));
-        assert_eq!(trial.writes(), 0);
-        trial.there.lock().unwrap().is_private = true;
-        trial.round(NOW).unwrap();
-        trial.round(NOW).unwrap();
-        assert_eq!(trial.writes(), 1);
-        let issue = trial.issue(1).to_string();
-        assert!(issue.contains("http://10.0.0.1:8081/reports/5f0c") && !issue.contains("Jane"), "{issue}");
     }
 
     #[test]
