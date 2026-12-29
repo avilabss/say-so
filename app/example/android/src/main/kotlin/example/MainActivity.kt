@@ -130,14 +130,13 @@ class MainActivity : Activity() {
             .setNegativeButton("Don't send") { _, _ -> saySo.discardReport(report.id) }
             .setPositiveButton("Send") { _, _ ->
                 when (saySo.submitReport(report.id, note.text.toString())) {
-                    Submitted.ACCEPTED -> tell("Thanks", "It's on its way. To have it deleted, write to privacy@example.org and name this number:\n${report.id}")
-                    Submitted.GONE -> tell("Not sent", "This was already answered in another window.")
-                    Submitted.NOT_SAVED -> {
-                        showReport("That couldn't be saved. Is the storage full?", report, isCrash, note.text.toString())
-                        return@setPositiveButton
+                    Submitted.ACCEPTED -> {
+                        tell("Thanks", "It's on its way. To have it deleted, write to privacy@example.org and name this number:\n${report.id}")
+                        if (always.isChecked) tellIfLost(saySo.setReporting(Reporting.ALWAYS))
                     }
+                    Submitted.GONE -> tell("Not sent", "This was already answered in another window.")
+                    Submitted.NOT_SAVED -> showReport("That couldn't be saved. Is the storage full?", report, isCrash, note.text.toString())
                 }
-                if (always.isChecked) tellIfLost(saySo.setReporting(Reporting.ALWAYS))
             }
             .show()
     }

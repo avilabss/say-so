@@ -23,6 +23,8 @@ struct ContentView: View {
     @State private var question: Question?
     @State private var problem = ""
     @State private var told: String?
+    /// Of the report that was just sent, to copy it
+    @State private var number: String?
     /// To tell once the question is gone, as only one of the two can show
     @State private var tellNext: String?
     @State private var elsewhere = false
@@ -55,7 +57,11 @@ struct ContentView: View {
         .sheet(item: $question, onDismiss: { told = tellNext; tellNext = nil }) { question in
             ReportQuestion(question: question) { answer($0, note: $1) }
         }
-        .alert(told ?? "", isPresented: Binding { told != nil } set: { _ in told = nil }) {}
+        .alert(told ?? "", isPresented: Binding { told != nil } set: { _ in told = nil; number = nil }) {
+            // The alert breaks the number over two lines, with a hyphen that isn't part of it
+            if let number { Button("Copy the number") { copy(number) } }
+            Button("OK", role: .cancel) {}
+        }
     }
 
     /// Whether there is something to ask. Reads files, so not on the main thread.
@@ -133,11 +139,24 @@ struct ContentView: View {
         let submitted = saySo.submitReport(id: id, note: note)
         if submitted == .notSaved { return false }
         question = nil
+        // Without "Always" too, as the person may have said no in the other window
+        if submitted == .gone {
+            tellNext = "Not sent, as this was already answered in another window."
+            return true
+        }
+        number = id
         let isKept = answer == .yes || saySo.setReporting(reporting: .always)
-        tellNext = (submitted == .gone
-            ? "Not sent, as this was already answered in another window."
-            : "Thanks, it's on its way. To have it deleted, write to privacy@example.org and name this number:\n\(id)") + (isKept ? "" : "\n\(Self.lost)")
+        tellNext = "Thanks, it's on its way. To have it deleted, write to privacy@example.org and name this number:\n\(id)" + (isKept ? "" : "\n\(Self.lost)")
         return true
+    }
+
+    private func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
     }
 
     private static let lost = "Your choice couldn't be saved. Is the storage full?"

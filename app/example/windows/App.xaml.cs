@@ -160,9 +160,13 @@ public partial class App : Application
             await ShowReport("That couldn't be saved. Is the disk full?", report, isCrash, note.Text);
             return;
         }
+        if (submitted == Submitted.Gone)
+        {
+            await Tell("Not sent", "This was already answered in another window.");
+            return;
+        }
         if (always.IsChecked == true && !SaySo.SetReporting(Reporting.Always)) await TellLost();
-        if (submitted == Submitted.Gone) await Tell("Not sent", "This was already answered in another window.");
-        else await Tell("Thanks", $"It's on its way. To have it deleted, write to privacy@example.org and name this number:\n{report.Id}");
+        await Tell("Thanks", $"It's on its way. To have it deleted, write to privacy@example.org and name this number:\n{report.Id}");
     }
 
     private async Task AskForProblem()
