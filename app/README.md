@@ -113,7 +113,7 @@ An app all in Rust uses `SaySo::start(app, folder, Arc::new(Windows))`.
 - **Windows:** keep the `.pdb` of the program and of the library, and ship neither.
 - **An ID in each library:** for Android, `-C link-arg=-Wl,--build-id=sha1`, see [`.cargo/config.toml`](.cargo/config.toml). The others have it already, on Windows with the PDB.
 - **R8:** `-keepattributes LineNumberTable,SourceFile`, and keep `mapping.txt` of each release.
-- **Announce** the version and its features to the server before the release is out: [deploy/README.md](../deploy/README.md).
+- **Upload** the symbols and then announce the version with its features, before the release is out: [deploy/README.md](../deploy/README.md#with-each-release-of-an-app).
 
 ## Trying it out
 

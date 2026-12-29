@@ -98,7 +98,7 @@ library of 168 KB (**m**).
   there twice: where it stopped, and where it called itself.
 
 **Symbols.** Each release build keeps its symbols and uploads them to our server: line tables for Rust, dSYM, PDB, the R8 mapping
-file, the list of scripts. The shipped files don't grow (**m**). Rust libraries for Android need
+file, and later the list of scripts. The shipped files don't grow (**m**). Rust libraries for Android need
 `-C link-arg=-Wl,--build-id=sha1`, otherwise they carry no ID to match (**m**). Godot offers symbols for its
 [official Android templates](https://docs.godotengine.org/en/stable/tutorials/platform/android/resolving_crashes_on_android.html);
 for other systems the engine has to be built with them.
@@ -156,9 +156,14 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
 
 - **Sums only.** Each message raises a few counters and is forgotten. The tables grow with versions and systems, not with people:
   145 MB for a month in which 8 apps, 4 versions, 5 systems and 80 feature steps occur in every combination (**m**), so far less in practice.
-- **Names before GlitchTip.** Our server looks up the names (`symbolic`, the library Sentry uses) and groups by app, kind and the
-  first five functions of our own code. Offsets change with every version, names rarely do. GlitchTip gets finished events: it
-  stores, shows and searches them and holds the notes, for 90 days.
+- **Names before GlitchTip.** Our server looks up the names (`symbolic` and `proguard`, the libraries Sentry uses) and groups by app, kind and the
+  first five functions of our own code. Offsets change with every version, names rarely do. A function that calls itself counts once. Code
+  from libraries is recognised by where it lay when it was built. GlitchTip gets finished events: it stores, shows and searches them with their
+  notes, for 90 days. What people wrote by themselves stays on our dashboard.
+- **Only tables are kept of the symbols,** not the uploaded files: 7 MB for a Linux program of 12, 4 for a Windows one of 21 (**m**). They go
+  when no report has needed them for half a year.
+- **Without symbols** a report waits for a week. Then it goes to GlitchTip as it is, grouped by the files it names, as a crash can be outside of our
+  code. It never gets an issue, since its words are the sender's.
 - **Dashboard.** A page of this program: users per day, week and month by app, version and system, new and returning, features,
   and room for store installs, downloads and visits. Grafana takes 249 MB of memory (**m**) for the same charts.
 - **Addresses.** Caddy keeps no access log, and its error log has to be switched off for addresses. GlitchTip sees only our server and
@@ -167,7 +172,10 @@ Dashboard, GlitchTip and symbol upload listen on the VPN alone.
   day is marked when one network sent over a fifth of it, or when many messages are repeats or unknown.
 - **Known names only.** Each release is announced before it is out, with its version and features. What nobody announced is counted under
   "other", and its reports wait in the app.
-- **Backup.** Every night a copy of both databases and the symbols, encrypted and fetched by a machine of yours over the VPN.
+- **Backup.** Every night a copy of both databases and the symbols, encrypted for a key that isn't on the server, and fetched by a machine of yours
+  over the VPN. A restore into an empty setup brought back everything (**m**).
+- **Deleting on request.** By the number that the app showed, here and in GlitchTip. GlitchTip only offers to delete a whole problem, so this
+  goes through its database.
 - **When something is down.** Our server: apps keep reports, and that day's count is lost. GlitchTip: reports wait in our database.
   GitHub: the next round catches up.
 
@@ -181,10 +189,13 @@ server compares its problems with the issues and corrects the difference, so a m
 - **At most 10 new issues a day per product,** since invented positions do point at real functions. The rest wait in the
   dashboard. Counts are updated at most once an hour; GitHub allows
   [500 changes an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
-- **Reopening.** Closing an issue notes the newest version at that time, and only a report from a newer one reopens it. GlitchTip's own
-  rule can't be used: it reopened a problem when an *older* version reported it (**m**). "Closed as not planned" stays closed.
-- **"Report a problem"**: still open. Such a report is nothing without the person's words, and those must not become public. Either it stays
-  in GlitchTip and on the dashboard, or it opens an issue in a private repository.
+- **Reopening.** Only a report from a version that was announced after the issue was closed reopens it. GlitchTip's own rule can't be used: it
+  reopened a problem when an *older* version reported it (**m**). An issue closed as not planned or as a duplicate stays closed, and a
+  deleted one isn't opened again.
+- **"Report a problem"** is on the dashboard. One setting names a private repository where an issue tells of each new one and links to it, but
+  doesn't have the person's words: an issue keeps every earlier text and
+  [an app can't delete one](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue), so they could go neither after 90 days nor
+  when someone asks. The server checks before each round that the repository is still private.
 
 ## Stores and law
 
@@ -230,13 +241,13 @@ problem" uses the same sheet and adds: "We can't reply, because we don't know wh
 
 | Daily users | Messages a second, average | Traffic a month | Reports in 90 days | Server a month |
 |---|---|---|---|---|
-| 1,000 | 0.01 | 0.2 GB | 0.5 MB | €5.99 |
-| 100,000 | 1.2 | 22 GB | 45 MB | €5.99 |
-| 1,000,000 | 12 | 215 GB of 20 TB | 450 MB | €5.99 |
+| 1,000 | 0.01 | 0.2 GB | 1.3 MB | €5.99 |
+| 100,000 | 1.2 | 22 GB | 130 MB | €5.99 |
+| 1,000,000 | 12 | 215 GB of 20 TB | 1.3 GB | €5.99 |
 
-The reports are an estimate: one user in 200 has a crash each day and half of them send it, at 2 KB each (**m**). On two processors the server took 31,000
+The reports are an estimate: one user in 200 has a crash each day and half of them send it, at 6 KB each with their names (**m**). GlitchTip has a copy of its own, and the server stops taking reports at 2 GB. On two processors the server took 31,000
 counts a second and Caddy 10,500 connections, some perhaps resumed (**m**, small lab computers). Memory is about 0.5 GB of 4: GlitchTip 183 MB,
-PostgreSQL 200, Caddy 25, ours 1, 26 under that load and up to 81 while reading symbols (**m**). The price is
+PostgreSQL 200, Caddy 25, ours 2, 26 under that load, 40 while reading symbols of 20 MB and 205 for 120 MB with all debug information (**m**). The price is
 [Hetzner's CX23](https://www.hetzner.com/cloud/cost-optimized/) with IPv4, without VAT. It is often sold out, as is its
 Arm sibling CAX11 for €6.49 (both were on 28 December 2026), so everything is built and checked for amd64 and arm64.
 
@@ -254,6 +265,7 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 | The app sends its last counted day | Simpler, but puts a date from the person's past on the wire |
 | A random number per count, against doubles | Exact, but looks like the ID we promise not to have, and nobody outside could check that we forget it |
 | One random feature per day instead of all | Harder to recognise anyone by, but at 1,000 users and 8 features only 125 answers each. Adding up at once and coarse steps have to do |
+| What a person wrote, in a private issue | Couldn't be deleted again, see [GitHub](#github) |
 | A personal GitHub token | Would write issues in a person's name, with that person's rights |
 | Proof of a genuine app from Apple or Google | Sends data to them, and doesn't exist on Linux or for downloads outside the stores |
 
