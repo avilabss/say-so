@@ -273,7 +273,7 @@ impl SaySo {
             // .NET ends the program now, which Windows' log tells as well
             reports.crashed(&catch::this_process());
             reports.failed(crate::now_exactly());
-            reports.add(message, now);
+            reports.add(message, now, now);
         });
     }
 }

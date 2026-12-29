@@ -1,6 +1,6 @@
 //! What MetricKit tells of on iPhone, iPad and Mac. It does so on its own thread and whenever it likes, mostly right after the start.
 use crate::messages::{Crash, Mistake, Place, kind_of, version};
-use crate::{Origin, SaySo, aside};
+use crate::{Origin, SaySo, aside, now};
 use std::ffi::{CStr, CString, c_void};
 use std::fs;
 use std::mem::zeroed;
@@ -57,10 +57,9 @@ impl SaySo {
             // MetricKit also tells of what happened before the app's data was cleared
             if recorded.at >= reports.seen / 1000 {
                 if message.kind != "hang" {
-                    // Where there was no stack left to mark it on. The part of a second is lost, and a start is before its crash
-                    reports.failed(recorded.at * 1000 + 999);
+                    reports.failed_about(recorded.at); // Where there was no stack left to mark it on
                 }
-                reports.add(message, recorded.at);
+                reports.add(message, recorded.at, now());
             }
         });
         // For who chose to always send, as the start has already looked for what is due
@@ -102,6 +101,9 @@ pub fn mark_crashes(folder: &Path) {
     }
 }
 
+/// Put into the main queue, as the start is mostly on another thread and a stack is only for the thread that asks. MINSIGSTKSZ is
+/// 32 KB on all of Apple's systems, and `crashed` only makes a few calls into the system, which has a stack of its own.
+///
 /// For the main thread, when what crashed it is a full stack. Without another one the system can't call `crashed` there, and
 /// calls the crash a SIGILL.
 extern "C" fn give_stack(_: *mut c_void) {
@@ -122,14 +124,14 @@ extern "C" fn crashed(signal: i32) {
     // SAFETY: the path ends in a zero, and the calls are allowed in a signal
     unsafe {
         libc::close(libc::open(marked.file.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC, 0o600));
-        // Then all goes on as if this had never been here, for the handler from before and for MetricKit
-        for (caught, before) in CAUGHT.iter().zip(&marked.before) {
-            libc::sigaction(*caught, before, null_mut());
+        // Then all goes on as if this had never been here, for the handler from before and for MetricKit. Only for this signal, as
+        // someone may have asked for others since
+        if let Some((_, before)) = CAUGHT.iter().zip(&marked.before).find(|(caught, _)| **caught == signal) {
+            libc::sigaction(signal, before, null_mut());
         }
-        // A fault happens again by itself when the instruction is repeated, but `abort` goes on
-        if signal == libc::SIGABRT {
-            libc::raise(signal);
-        }
+        // Comes once this returns. A fault would happen again by itself, but not a signal that someone sent, and nothing tells
+        // them apart. Apple's record is the same either way: the kind of error, its address and the places
+        libc::raise(signal);
     }
 }
 
@@ -200,6 +202,53 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
+    /// How another process of this test ends that is started as `how`
+    fn ends(how: &str) -> (std::process::ExitStatus, bool) {
+        let folder = std::env::temp_dir().join(format!("say-so-test-{}-{how}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+        other
+            .args(["--exact", "apple::tests::a_crash_goes_on_after_the_mark"])
+            .env("SAY_SO_TEST", how)
+            .env("SAY_SO_FOLDER", &folder);
+        let ended = other.output().unwrap().status;
+        let is_marked = super::take_mark(&folder).is_some();
+        std::fs::remove_dir_all(folder).unwrap();
+        (ended, is_marked)
+    }
+
+    #[test]
+    fn a_crash_goes_on_after_the_mark() {
+        use std::os::unix::process::ExitStatusExt;
+        extern "C" fn earlier(_: i32) {
+            unsafe { libc::raise(libc::SIGBUS) };
+        }
+        extern "C" fn later(_: i32) {
+            unsafe { libc::_exit(43) };
+        }
+        let set = |signal, handler: extern "C" fn(i32)| unsafe { libc::signal(signal, handler as *const () as usize) };
+        let Ok(how) = std::env::var("SAY_SO_TEST") else {
+            assert_eq!(ends("fault"), (ExitStatusExt::from_raw(libc::SIGSEGV), true));
+            assert_eq!(ends("sent"), (ExitStatusExt::from_raw(libc::SIGTRAP), true));
+            // What someone else asked for before and after still gets its turn: the first passes it on to the second
+            assert_eq!(ends("others"), (ExitStatusExt::from_raw(43 << 8), true));
+            return;
+        };
+        if how == "others" {
+            set(libc::SIGSEGV, earlier);
+        }
+        super::mark_crashes(std::path::Path::new(&std::env::var("SAY_SO_FOLDER").unwrap()));
+        set(libc::SIGBUS, later);
+        unsafe {
+            if how == "sent" {
+                libc::kill(libc::getpid(), libc::SIGTRAP);
+                std::thread::sleep(std::time::Duration::from_secs(1)); // Another thread may be the one that gets it
+            } else {
+                std::ptr::without_provenance_mut::<u8>(64).write_volatile(1);
+            }
+        }
+    }
+
     #[test]
     fn loaded_files_have_an_id_and_a_name() {
         super::watch_files();

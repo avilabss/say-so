@@ -41,8 +41,15 @@ use std::{fs, thread};
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
-/// For a report to go out before the app may crash again. Android calls an app stuck after 5 seconds
+/// For a report to go out before the app may crash again, and all that comes before that. Android calls an app stuck after 5 seconds
 const LONGEST_WAIT: Duration = Duration::from_secs(3);
+/// For what the system knows of the last starts, if none of them is known to have crashed: they may all have been short looks. A
+/// person doesn't notice as much, and it takes a few milliseconds
+const LONGEST_LOOK: Duration = Duration::from_millis(100);
+/// MetricKit mostly tells of a crash within 0.1 s, but nothing says that there was none. After a second in all, a person would take
+/// the app for stuck, and it asks a little later instead
+#[cfg(target_vendor = "apple")]
+const LONGEST_FOR_METRICKIT: Duration = Duration::from_millis(950);
 
 /// Which app this is, and where its messages go
 #[derive(Debug, Clone)]
@@ -212,8 +219,8 @@ impl SaySo {
         let folder = PathBuf::from(folder);
         let _ = fs::create_dir_all(&folder);
         let device = platform.device();
-        // Android keeps up to 128 bytes of `Origin::text`: 7 before the version, 32 for it, 32 for the build, 2 between
-        let system_version = device.version[..device.version.floor_char_boundary(55)].to_owned();
+        // Android keeps up to 128 bytes of `Self::origin`: 7 before the version, 32 for it, 32 for the build, 2 between, 10 for the folder
+        let system_version = device.version[..device.version.floor_char_boundary(45)].to_owned();
         let origin = Origin { version: version(&app.version), build: version(&app.build), system_version };
         #[cfg(any(target_os = "android", target_os = "linux", windows))]
         if !device.notes_native_crashes {
@@ -226,12 +233,14 @@ impl SaySo {
 
         let (counting, reports) =
             (Kept::<Counting>::new(folder.join("counting.json")), Kept::<Reports>::new(folder.join("reports.json")));
+        // A new installation, or one that removed it for a no. Those of an earlier version of this crate have the file
+        let is_new = !folder.join("reports.json").exists();
         let started_before = counting.change(|counting| std::mem::replace(&mut counting.started_before, true)).unwrap_or(false);
         let short_starts = reports
             .change(|reports| {
                 #[cfg(windows)]
                 reports.started(catch::this_process(), origin.text());
-                if reports.seen == 0 {
+                if is_new {
                     reports.seen = now_exactly();
                 }
                 #[cfg(target_vendor = "apple")]
@@ -334,6 +343,9 @@ impl SaySo {
 
     /// False as with [`Self::set_counts`].
     pub fn set_reporting(&self, reporting: Reporting) -> bool {
+        if reporting != self.reporting() {
+            self.collect(); // While it is still certain that all this is from before the choice
+        }
         match reporting {
             Reporting::Always => self.reports.change(|reports| reports.choose(reporting, now())),
             Reporting::Ask | Reporting::Never => self.reports.withdraw(|reports| reports.choose(reporting, now())),
@@ -351,30 +363,23 @@ impl SaySo {
     }
 
     /// Call it before anything else loads. After two starts in a row that crashed within seconds, it is true if there is a crash to
-    /// ask about: then ask at once, or the person never gets to answer. And it sends what needs no answer any more, for which it
-    /// waits up to 3 seconds, as the app may be about to crash again.
+    /// ask about: then ask at once, or the person never gets to answer. And it sends what needs no answer any more, and waits for
+    /// that, as the app may be about to crash again. All this takes 3 seconds at most, and 0.1 if the last starts may have been
+    /// short looks.
     pub fn should_ask_first(&self) -> bool {
-        if !self.may_keep_failing {
+        let Some(itself) = self.itself.upgrade().filter(|_| self.may_keep_failing) else { return false };
+        let start = Instant::now();
+        let longest = if self.reports.read().has_failed() { LONGEST_WAIT } else { LONGEST_LOOK };
+        let collecting = aside(move || itself.collect());
+        if !wait_for(&|| collecting.is_finished(), start + longest) || !self.reports.read().keeps_failing() {
             return false;
         }
-        self.collect();
-        if !self.reports.read().keeps_failing() {
-            return false;
-        }
-        // MetricKit mostly tells of a crash within 0.1 s, but nothing says that there was none. After a second in all, a person
-        // would take the app for stuck, and it asks a little later instead
-        let tries = if cfg!(target_vendor = "apple") { 20 } else { 1 };
-        for i in 0..tries {
-            thread::sleep(Duration::from_millis(if i > 0 { 50 } else { 0 }));
-            if self.reports.read().has_news() {
-                break;
-            }
-        }
+        #[cfg(target_vendor = "apple")]
+        wait_for(&|| self.reports.read().has_news(), start + LONGEST_FOR_METRICKIT);
         let sending = self.itself.upgrade().map(|itself| aside(move || itself.send_reports()));
         let asks = self.crash_to_ask_about().is_some();
-        let until = Instant::now() + LONGEST_WAIT;
-        while !asks && sending.as_ref().is_some_and(|sending| !sending.is_finished()) && Instant::now() < until {
-            thread::sleep(Duration::from_millis(5));
+        if !asks {
+            wait_for(&|| sending.as_ref().is_none_or(JoinHandle::is_finished), start + LONGEST_WAIT);
         }
         asks
     }
@@ -446,17 +451,24 @@ impl SaySo {
         let message = self.message(self.origin.clone(), now, crash);
         let _ = self.reports.change(|reports| {
             reports.failed(now_exactly());
-            reports.add(message, now);
+            reports.add(message, now, now);
         });
     }
 
     /// For the system to keep with its own record of a crash, at most 128 bytes.
     pub fn origin(&self) -> Vec<u8> {
-        self.origin.text().into_bytes()
+        format!("{} #{:08x}", self.origin.text(), self.folder_number()).into_bytes()
     }
 }
 
 impl SaySo {
+    /// Tells apart the crashes of builds that share the system's records but not the folder, and so not the person's choices.
+    /// This is FNV-1a, as the one in the standard library may change with a new version of Rust
+    fn folder_number(&self) -> u32 {
+        let folder = self.folder.as_os_str().as_encoded_bytes();
+        folder.iter().fold(0x811c_9dc5, |number, byte| (number ^ u32::from(*byte)).wrapping_mul(0x0100_0193))
+    }
+
     fn drafts(&self) -> MutexGuard<'_, Vec<Message>> {
         self.drafts.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -485,6 +497,7 @@ impl SaySo {
                     (at, String::from_utf8(origin).unwrap_or_default(), read(hang, &record))
                 })
                 .collect();
+            let (now, ours) = (now(), format!("{:08x}", self.folder_number()));
             let _ = self.reports.change(|reports| {
                 let mut found = vec![];
                 for (_process, origin, at, crash) in noted {
@@ -498,11 +511,17 @@ impl SaySo {
                     if at <= seen {
                         continue; // Another process of the app was faster
                     }
+                    let (origin, folder) = origin.rsplit_once(" #").unwrap_or((&origin, &ours));
+                    if folder != ours {
+                        continue;
+                    }
                     reports.seen = reports.seen.max(at);
                     #[cfg(windows)]
-                    let origin = reports.crashed(&origin).unwrap_or(origin);
+                    let known = reports.crashed(origin);
+                    #[cfg(windows)]
+                    let origin = known.as_deref().unwrap_or(origin);
                     // Without an origin it is from before the app had this crate, and nobody knows from which version
-                    if let Some((origin, crash)) = Origin::read(&origin).zip(crash) {
+                    if let Some((origin, crash)) = Origin::read(origin).zip(crash) {
                         found.push((at, origin, crash));
                     }
                 }
@@ -510,7 +529,7 @@ impl SaySo {
                 while let Some(oldest) = (0..found.len()).min_by_key(|i| found[*i].0) {
                     let (at, origin, crash) = found.swap_remove(oldest);
                     reports.failed(at);
-                    reports.add(self.message(origin, at / 1000, crash), at / 1000);
+                    reports.add(self.message(origin, at / 1000, crash), at / 1000, now);
                 }
             });
         });
@@ -615,6 +634,17 @@ fn aside(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
     thread::spawn(Box::new(work) as Box<dyn FnOnce() + Send>)
 }
 
+/// False if it didn't happen until then.
+fn wait_for(is_done: &dyn Fn() -> bool, until: Instant) -> bool {
+    while !is_done() {
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5)); // Seldom enough to cost nothing, and nobody notices as little
+    }
+    true
+}
+
 fn shown(message: &Message) -> Report {
     Report { id: message.id.clone(), text: pretty(&message.text()) }
 }
@@ -688,11 +718,13 @@ mod tests {
         let meanwhile = Box::new(move || {
             Kept::<Reports>::new(file.clone()).change(|reports| reports.choose(Reporting::Never, now())).unwrap()
         });
-        let now = now() * 1000 + 60_000; // Later than the first start
-        let crashes = vec![hang(now, "a"), hang(now - 1000, "b")];
+        let now = now() * 1000;
+        let before = Kept::<Reports>::new(folder("no").join("reports.json"));
+        fs::create_dir_all(folder("no")).unwrap();
+        before.change(|reports| reports.choose(Reporting::Always, now / 1000 - 10)).unwrap();
+        let crashes = vec![hang(now, "a"), hang(now - 2000, "b")];
         let answer = Posted::Answered { status: 503, body: vec![] };
         let (say_so, fake) = start("no", Fake { meanwhile, answer, arrived: Default::default(), crashes });
-        say_so.set_reporting(Reporting::Always);
         say_so.collect();
         say_so.send_reports();
         assert_eq!(*fake.arrived.lock().unwrap(), ["https://x/report"]);
@@ -794,7 +826,7 @@ mod tests {
         for (days, is_shown) in [(30, false), (29, true)] {
             let message = say_so.message(say_so.origin.clone(), days_ago(days), crash());
             let id = message.id.clone();
-            say_so.reports.change(|reports| reports.add(message, days_ago(days))).unwrap();
+            say_so.reports.change(|reports| reports.add(message, days_ago(days), now())).unwrap();
             assert_eq!(say_so.crash_to_ask_about().is_some(), is_shown);
             let submitted = say_so.clone().submit_report(&id, None);
             assert_eq!(submitted, if is_shown { Submitted::Accepted } else { Submitted::Gone });
@@ -842,6 +874,112 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_or_no_holds_for_what_crashed_before_it_whatever_the_clock_says() {
+        let cases = [
+            ("yes", Reporting::Ask, Reporting::Always, true),
+            ("yes-after-no", Reporting::Never, Reporting::Always, false),
+            ("ask-after-no", Reporting::Never, Reporting::Ask, false),
+        ];
+        let started = cases.map(|(name, first, then, is_asked)| {
+            fs::create_dir_all(folder(name)).unwrap();
+            let before = Kept::<Reports>::new(folder(name).join("reports.json"));
+            before.change(|reports| (reports.seen, _) = (1, reports.choose(first, now() - 100))).unwrap();
+            // The clock was ahead for the first two, and is right for the third
+            let crashes = [60_000, 2000, -1000].map(|ahead| hang(now() * 1000 + ahead, "a")).into();
+            let answer = Posted::Answered { status: 204, body: vec![] };
+            let (say_so, fake) = start(name, Fake { meanwhile: Box::new(|| ()), answer, arrived: Default::default(), crashes });
+            assert!(say_so.set_reporting(then));
+            (name, say_so, fake, is_asked)
+        });
+        thread::sleep(Duration::from_secs(3)); // Until the second one is from after the choice, by the clock
+        for (name, say_so, fake, is_asked) in started {
+            say_so.collect();
+            say_so.send_reports();
+            assert!(fake.arrived.lock().unwrap().is_empty());
+            assert_eq!(say_so.crash_to_ask_about().is_some(), is_asked);
+            fs::remove_dir_all(folder(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn two_builds_with_their_own_folders_dont_see_each_others_crashes() {
+        let fake = |crashes| Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
+        let (test, _) = start("for-tests", fake(vec![]));
+        let crash = SystemCrash { origin: test.origin(), ..hang(now() * 1000 + 60_000, "a") };
+        let (real, _) = start("real", fake(vec![crash.clone()]));
+        assert!(real.crash_to_ask_about().is_none());
+        let (test, _) = start("for-tests", fake(vec![crash]));
+        assert!(test.crash_to_ask_about().unwrap().text.contains("\"system_version\": \"16\""));
+        for name in ["for-tests", "real"] {
+            fs::remove_dir_all(folder(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn slow_records_of_the_system_hold_up_nobody_who_only_looked() {
+        struct Slow(Fake);
+        impl Platform for Slow {
+            fn device(&self) -> Device {
+                self.0.device()
+            }
+            fn post(&self, url: String, body: Vec<u8>) -> Posted {
+                self.0.post(url, body)
+            }
+            fn crashes(&self, after: i64) -> Vec<SystemCrash> {
+                thread::sleep(Duration::from_secs(2));
+                self.0.crashes(after)
+            }
+        }
+        for (name, has_failed) in [("slow-looks", false), ("slow-loop", true)] {
+            fs::create_dir_all(folder(name)).unwrap();
+            let before = Kept::<Reports>::new(folder(name).join("reports.json"));
+            let earlier = now_exactly() - 20_000;
+            let start_twice = |reports: &mut Reports| {
+                reports.begin(earlier);
+                if has_failed {
+                    reports.failed(earlier + 1);
+                }
+                reports.begin(earlier + 5000);
+            };
+            before.change(start_twice).unwrap();
+            let crashes = if has_failed { vec![hang(earlier + 5001, "a")] } else { vec![] };
+            let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
+            let app = App { server: "https://x".into(), name: "example".into(), version: "1".into(), build: "1".into() };
+            let say_so = SaySo::start(app, folder(name).to_str().unwrap().into(), Arc::new(Slow(fake)));
+            let start = Instant::now();
+            assert_eq!(say_so.should_ask_first(), has_failed);
+            assert_eq!(start.elapsed() < Duration::from_millis(1000), !has_failed);
+            say_so.collect(); // Waits for the thread that still does
+            fs::remove_dir_all(folder(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_an_earlier_version_left_is_not_lost() {
+        // Of version 0.1.0 before its release, which hadn't seen a crash yet
+        fs::create_dir_all(folder("update")).unwrap();
+        fs::write(
+            folder("update").join("reports.json"),
+            r#"{"reporting":"Ask","seen":0,"short_starts":0,"waiting":[],"tried_at":null,"stopped_at":null}"#,
+        )
+        .unwrap();
+        let crashes = vec![hang(now() * 1000 - 30_000, "a")];
+        let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
+        let (say_so, _) = start("update", fake);
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let seconds = now() - 20;
+            fs::write(folder("update").join("crash-1"), format!("say-so 1.3.0 400 15\n{seconds}\npanic-hook panic\n-\n"))
+                .unwrap();
+        }
+        say_so.collect();
+        let kinds: Vec<_> = say_so.reports.read().waiting.into_iter().map(|waiting| waiting.message.kind).collect();
+        assert_eq!(kinds, if cfg!(target_vendor = "apple") { vec!["hang"] } else { vec!["hang", "panic"] });
+        assert!(say_so.crash_to_ask_about().is_some());
+        fs::remove_dir_all(folder("update")).unwrap();
+    }
+
+    #[test]
     fn what_the_system_knows_from_before_the_first_start_is_left_alone() {
         let crashes = vec![hang(now() * 1000 - 1000, "a")];
         let fake = Fake { meanwhile: Box::new(|| ()), answer: Posted::NotSent, arrived: Default::default(), crashes };
@@ -873,8 +1011,8 @@ mod tests {
 
     #[test]
     fn an_origin_fits_and_is_told_from_other_texts() {
-        let longest = Origin { version: "v".repeat(32), build: "b".repeat(32), system_version: "s".repeat(55) };
-        assert_eq!((longest.text().len(), Origin::read(&longest.text())), (128, Some(longest.clone())));
+        let longest = Origin { version: "v".repeat(32), build: "b".repeat(32), system_version: "s".repeat(45) };
+        assert_eq!((longest.text().len() + " #12345678".len(), Origin::read(&longest.text())), (128, Some(longest.clone())));
         assert_eq!(Origin::read("what another library kept"), None);
     }
 }

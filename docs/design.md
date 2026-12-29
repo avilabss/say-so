@@ -76,13 +76,19 @@ library of 168 KB (**m**).
   position. There a thread of ours would ask the screen's thread for a sign of life every 5 seconds while the app is in front,
   and note its stack after 5 without an answer. That comes last, once its battery cost is measured.
 - **A crash at every start** would never reach the question, nor send anything after "Always". After two in a row within 10 seconds of the start,
-  the question comes before anything else loads. What needs no answer is sent then, and the app waits up to 3 seconds for that. A try that the
+  the question comes before anything else loads. What needs no answer is sent then. All of it takes up to 3 seconds. A try that the
   app ended in is repeated at the next start, three times at most, in case it is the sending that crashes. With "Always", the report was there after
   the second or third start on a Galaxy S22, a Galaxy M30s, an iPhone 15, a Mac, Windows and Linux, also with a server that took 2.5 seconds (**m**).
 - **Only a known crash counts for that,** not a start that ended soon: people look at something and close the app, or the system ends it in the
   background. Android's and Windows' own records and the crate's notes tell. MetricKit tells too late, so on Apple's systems a signal handler
-  leaves an empty file and then lets the crash go on, with the same signal and places in MetricKit as without it (**m**). After eight short looks in
-  a row, `should_ask_first` took under 3 ms on both Galaxys, and on the Mac and the iPhone as long as at the first start (**m**).
+  leaves an empty file and then lets the crash go on, with the same signal and places in MetricKit as without it (**m**). The handler raises the
+  signal again, since a sent one looks like a fault but wouldn't come back by itself. Apple's record stays the same (**m**). After eight short looks
+  in a row, `should_ask_first` took under 8 ms on both Galaxys, and on the Mac and the iPhone as long as at the first start (**m**). It waits
+  0.1 seconds at most there, however slow the system's records are.
+- **"Always" and "Never" hold by when it crashed,** not by when that becomes known. So a change first collects what there is. If a crash is dated later
+  than now, the clock was put back, and the person is asked.
+- **Whose crash it was,** if a test build has the same application ID but its own folder: Android keeps a short number of the folder with its record.
+  MetricKit offers nothing like it, so there only another bundle ID helps.
 - **MetricKit repeats a place** for each function that the compiler put into another. Only one is kept. A function that calls itself is then
   there twice: where it stopped, and where it called itself.
 

@@ -12,7 +12,7 @@ One Rust crate, with a small native part per system. For Android 8, iOS 16, macO
    from then on, and a crash from before still needs an answer.
 6. **Call `should_ask_first` before anything else loads,** and not on the thread for the screen. After two starts in a row that crashed within
    10 seconds, it is true if there is something to ask: then ask at once, or the person never gets to answer. If nothing needs an answer, it
-   sends what waits and takes up to 3 seconds for that, as the app may be about to crash again.
+   sends what waits, as the app may be about to crash again. That takes up to 3 seconds in all. After short looks it takes a few milliseconds.
 7. **In the settings:** both choices (`set_counts`, `set_reporting`), what a count says (`example_count`), and "Report a problem"
    (`describe_problem`, show it, `submit_report`). If saving a choice returns false, say so.
 8. **Say what became of a report:** `submit_report` tells whether it goes out, couldn't be saved, or needs no answer any more.
@@ -82,7 +82,9 @@ hears of it. A signal handler notes only that the app crashed. The handlers that
 signals by itself has to be started later.
 
 Builds with the same bundle ID share the folder, and so the answers. Give test builds one of their own with `folder:`, or a yes given
-there counts for the real one too. The same goes for Android and its application ID.
+there counts for the real one too. The same goes for Android and its application ID. On Android each folder also has its own crashes.
+MetricKit doesn't tell whose a crash was, so on Apple's systems either build may ask about, or after "Always" send, the other's. Only a bundle ID of its own
+prevents that.
 
 The App Store wants a privacy manifest. [The example's](example/apple/Example/PrivacyInfo.xcprivacy) has all that Say So needs.
 

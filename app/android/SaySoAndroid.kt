@@ -16,6 +16,7 @@ import java.net.URL
  * Call it in Application.onCreate. The version is that of the installed package. The folder is one of the app's own, for this
  * alone. Give test builds another one if they have the same application ID, or a yes given in them counts for the real one too.
  */
+@JvmOverloads
 fun startSaySo(context: Context, server: String, name: String, folder: File = context.filesDir.resolve("say-so")): SaySo {
     val installed = context.packageManager.getPackageInfo(context.packageName, 0)
     val build = if (SDK_INT >= Build.VERSION_CODES.P) installed.longVersionCode else @Suppress("DEPRECATION") installed.versionCode.toLong()

@@ -6,15 +6,20 @@ extension Notification.Name {
     static let saySoCrash = Notification.Name("say-so-crash")
 }
 
-/// Call it first of all, and once. The version is the one in the app's Info.plist. The folder is one of the app's own, for this
-/// alone. Give test builds another one if they have the same bundle ID, or a yes given in them counts for the real one too.
-func startSaySo(server: String, name: String, folder: URL? = nil) -> SaySo {
+/// Call it first of all, and once. The version is the one in the app's Info.plist.
+func startSaySo(server: String, name: String) -> SaySo {
+    // On a Mac, all apps without a sandbox share the first folder
+    let own = URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? name)
+    return startSaySo(server: server, name: name, folder: own.appending(path: "say-so"))
+}
+
+/// With another folder of the app, for this alone. For test builds with the same bundle ID, or a yes given in them counts for the
+/// real one too. MetricKit doesn't say which of the two crashed, so only another bundle ID keeps their crashes apart.
+func startSaySo(server: String, name: String, folder: URL) -> SaySo {
     let info = Bundle.main.infoDictionary ?? [:]
     let app = SaySoApp(
         server: server, name: name, version: info["CFBundleShortVersionString"] as? String ?? "",
         build: info["CFBundleVersion"] as? String ?? "")
-    // On a Mac, all apps without a sandbox share the first folder
-    let folder = folder ?? URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? name).appending(path: "say-so")
     let saySo = SaySo.start(app: app, folder: folder.path(percentEncoded: false), platform: ApplePlatform())
     let records = Records(saySo: saySo)
     Records.kept = records

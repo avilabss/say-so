@@ -155,5 +155,8 @@ pub fn collect(folder: &Path) -> Vec<(String, Origin, i64, Crash)> {
 
 fn read(process: &str, text: &str) -> Option<(String, Origin, i64, Crash)> {
     let mut lines = text.lines();
-    Some((process.into(), Origin::read(lines.next()?)?, lines.next()?.parse().ok()?, note::read(lines)?))
+    let (origin, at) = (Origin::read(lines.next()?)?, lines.next()?.parse::<i64>().ok()?);
+    // Before the first release these were seconds, which for milliseconds would be a day in 1970
+    let at = if at < 100_000_000_000 { at * 1000 } else { at };
+    Some((process.into(), origin, at, note::read(lines)?))
 }
