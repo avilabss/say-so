@@ -1,7 +1,7 @@
 # Say So: design
 
-Say So lets a native app report crashes and count its use, after a yes and without tracking anyone. This is the plan before
-the build. Numbers marked **m** were measured in December 2026 with throwaway code on real devices, the rest is cited or
+Say So lets a native app report crashes and count its use, after a yes and without tracking anyone. This is how it
+works and why. Numbers marked **m** were measured in December 2026 with throwaway code on real devices, the rest is cited or
 called an estimate.
 
 **In short:** one small Rust crate with a thin native part per system reads the crash record the system already keeps. It
@@ -12,7 +12,7 @@ server for €5.99 a month, at 1,000 as at 1,000,000 daily users.
 ## In the app
 
 The crate (MIT) holds everything that must be the same everywhere: messages, dates, consent, what is kept on the device. Apps
-reach it through the UniFFI bindings they already have, a game engine through a plain C interface. The native part per
+reach it through the UniFFI bindings they already have. The native part per
 system is one file that reads the system's crash record and posts the message with the system's own HTTP client.
 
 | Added to an app's core (**m**) | Android arm64, compressed | iPhone, compressed | Windows x64, compressed |
@@ -39,8 +39,7 @@ It starts on a thread of its own next to the app, so the first picture of the ex
 These are medians of 12 to 14 starts each; single ones on the iPhone 8 differ by 15 ms either way. On Android, 11 ms of the last column
 are JNA registering the bindings. Reading Android's records took up to 13 ms and Windows' log 21 ms (**m**), on a thread of its own too.
 
-In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through WinHTTP. Linux has no HTTP client that is always there and uses `ureq`. An app in an engine without a Rust core gets a
-library of 168 KB (**m**).
+In C#, `HttpClient` alone adds 3 MB to a program (**m**), so Windows posts through WinHTTP. Linux has no HTTP client that is always there and uses `ureq`.
 
 ### Catching crashes
 
@@ -56,7 +55,7 @@ library of 168 KB (**m**).
 | Windows, native faults | Exception filter in Rust | Module and offset | The same app, also a full stack. Not on WinUI's own thread, see below |
 | Windows, all else | The system's event log | Module and one offset, no stack | The same app |
 | Linux, Rust and native | Panic hook and signal handler | Build ID and offset | Yes, also with a full stack and after a call to nowhere |
-| GDScript | Godot's `Logger` with [`always_track_call_stacks`](https://docs.godotengine.org/en/4.8/classes/class_logger.html) | Script function and line | From the documentation |
+| GDScript, planned | Godot's `Logger` with [`always_track_call_stacks`](https://docs.godotengine.org/en/4.8/classes/class_logger.html) | Script function and line | From the documentation |
 
 - **The system's record holds too much.** Android's was 280 KB, with the panic text, file paths and 140 open files (**m**). The
   native part copies positions only. Panic and exception messages are never read, because they often contain a file name.
@@ -74,7 +73,7 @@ library of 168 KB (**m**).
   process number, when that was created, and the version. Only a crash of such a process is ours, and only if we haven't noted it
   ourselves. This list stays on the device. For a call to nowhere, the log has the address itself, which is left out.
 - **Hangs.** iOS 16 delivered one at once, iOS 27 and macOS nothing within a minute or at the next start (**m**). Windows and Linux record no
-  position. There a thread of ours would ask the screen's thread for a sign of life every 5 seconds while the app is in front,
+  position. Planned: a thread of ours would ask the screen's thread for a sign of life every 5 seconds while the app is in front,
   and note its stack after 5 without an answer. That comes last, once its battery cost is measured.
 - **A crash at every start** would never reach the question, nor send anything after "Always". After two in a row within 10 seconds of the start,
   the question comes before anything else loads. What needs no answer is sent then. All of it takes up to 3 seconds. A try that the
@@ -287,16 +286,12 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 | A personal GitHub token | Would write issues in a person's name, with that person's rights |
 | Proof of a genuine app from Apple or Google | Sends data to them, and doesn't exist on Linux or for downloads outside the stores |
 
-## Order of work
+## Not built yet
 
-1. Sample messages, and the server's counting with the dashboard.
-2. The crate, with counting and crashes on Linux and Android, in **the first app: one that already runs on all five systems and has little logic of its own**.
-3. The same app on Apple's systems and Windows. Each step ends with a real crash on a real device that arrives readable.
-4. Names, GlitchTip and GitHub, tried on a private repository.
-5. The other apps, then the game, which needs its own way in for scripts and engine.
-6. Hangs on Windows and Linux, if the battery cost allows.
-
-Still to prove along the way: WinUI's exception handler, Godot's logger and what it costs, hangs on iOS 27, and native faults inside a Flatpak.
+- **Hangs on Windows and Linux,** if the battery cost allows.
+- **Games in Godot.** The server knows places in scripts already. The way in for the engine is missing: the crate needs a plain C interface, as a
+  library of about 168 KB (**m**), and what Godot's logger costs isn't measured.
+- **Not proven:** hangs on iOS 27, and native faults inside a Flatpak.
 
 ## The name
 

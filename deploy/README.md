@@ -2,6 +2,7 @@
 
 Needs Docker with Compose, 1.7 GB of memory, a domain that points here, and a VPN. Works on amd64 and arm64. Say So's dashboard has no login,
 so it listens only on the address you give as `PRIVATE_ADDRESS`. Nothing but ports 80 and 443 has to be open to the internet.
+Keep a proxy in front of the server's own port 8080: it counts senders by the address that the proxy adds.
 
 ## Starting it
 

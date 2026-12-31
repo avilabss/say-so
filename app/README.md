@@ -53,10 +53,11 @@ first window is there: the hold ends when the guard is dropped. Ignore a second 
 
 ## Android
 
-The app's own Rust library takes the crate along, with UniFFI for the Kotlin side (by `path` until it is on crates.io):
+The app's own Rust library takes the crate along, with UniFFI for the Kotlin side. It isn't on crates.io, so name the commit you want, by its
+whole number:
 
 ```toml
-say-so = { version = "0.1", features = ["uniffi"] }
+say-so = { git = "https://github.com/avilabss/say-so", rev = "4c1aae10b1f73284684d7329a91250f32564be5f", features = ["uniffi"] }
 ```
 ```rust
 say_so::uniffi_reexport_scaffolding!();

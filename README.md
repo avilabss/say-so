@@ -7,9 +7,9 @@ Lets native apps report crashes and count their use, only after a yes and withou
   what was typed.
 - **Small.** It uses the crash record the system keeps anyway, and one small server is enough.
 
-In the works: apps on Android, iPhone, iPad, Mac, Windows and Linux count and report crashes. The server shows the numbers, turns places in
+Apps on Android, iPhone, iPad, Mac, Windows and Linux count and report crashes. The server shows the numbers, turns places in
 the code into names, hands reports to GlitchTip and keeps an issue on GitHub for each problem, and one for each report that a
-person wrote, without the words. Next are the first real apps.
+person wrote, without the words.
 
 | | |
 |---|---|
@@ -18,3 +18,4 @@ person wrote, without the words. Next are the first real apps.
 | [server/](server) | The server, in Rust. AGPL-3.0 |
 | [deploy/](deploy) | Running it, with GlitchTip and Caddy |
 | [app/](app) | What goes into apps. MIT |
+| [LICENSE.md](LICENSE.md), [SECURITY.md](SECURITY.md) | Which licence is for what, and how to report a security problem |
