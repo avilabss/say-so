@@ -292,9 +292,3 @@ The server can be shared. Every container has a limit of its own, 1.7 GB togethe
 - **Games in Godot.** The server knows places in scripts already. The way in for the engine is missing: the crate needs a plain C interface, as a
   library of about 168 KB (**m**), and what Godot's logger costs isn't measured.
 - **Not proven:** hangs on iOS 27, and native faults inside a Flatpak.
-
-## The name
-
-On 28 December 2026 `say-so` was free on crates.io, NuGet, npm and PyPI. Maven Central, the Swift Package Index and GitHub's repository
-search showed nothing by that name in this field. The GitHub account `Say-so` is taken by someone else and empty, so the repository would live
-under an existing account. `sayso`, without the hyphen, is taken on npm and PyPI and is the name of a few dictation apps. No trademark search was done.
